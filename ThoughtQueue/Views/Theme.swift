@@ -88,6 +88,13 @@ enum Theme {
     /// Background behind a hovered icon-only button (row actions, header icons).
     static let iconHoverBackground = token(\.iconHoverBackground)
 
+    // MARK: - Code
+
+    /// Shaded box behind fenced code blocks and inline code in rendered markdown.
+    static let codeBackground = token(\.codeBackground)
+    /// Text color of code in rendered markdown.
+    static let codeText = token(\.codeText)
+
     // MARK: - Category tints
 
     struct CategoryTint {
@@ -97,16 +104,33 @@ enum Theme {
 
     /// A stable tint for a category name, drawn from the active palette's `categoryTints`
     /// (each appearance's list may have its own length, so the index wraps per palette).
+    /// The hash is Java's `String.hashCode`, so it is stable across launches (Swift's
+    /// `hashValue` is reseeded every run) and the Android app picks the same tint.
     static func categoryTint(for name: String) -> CategoryTint {
-        let index = abs(name.hashValue)
+        let hash = Int(javaHashCode(name))
         func pick(_ appearance: NSAppearance) -> ThemePalette.Tint {
             let tints = palette(for: appearance).categoryTints
-            return tints[index % tints.count]
+            return tints[((hash % tints.count) + tints.count) % tints.count]
         }
         return CategoryTint(
             background: NSColor(name: nil) { pick($0).background },
             foreground: NSColor(name: nil) { pick($0).foreground }
         )
+    }
+
+    /// Text color for a category name: the user's preset color when one is stored, otherwise the
+    /// automatic tint's foreground.
+    static func categoryColor(for name: String) -> NSColor {
+        NoteStore.shared.categoryColor(category: name)?.textColor ?? categoryTint(for: name).foreground
+    }
+
+    /// Java's `String.hashCode`: `h = 31 * h + unit` over UTF-16 code units, wrapping at 32 bits.
+    static func javaHashCode(_ s: String) -> Int32 {
+        var h: Int32 = 0
+        for unit in s.utf16 {
+            h = h &* 31 &+ Int32(unit)
+        }
+        return h
     }
 
     // MARK: - Corner radii

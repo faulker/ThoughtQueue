@@ -235,4 +235,127 @@ final class NoteMetadataTests: XCTestCase {
         XCTAssertEqual(NoteMetadataStore.shared.docType(for: note.url), .checklist)
         XCTAssertFalse(NoteStore.shared.isArchived(category: "Done"))
     }
+    // MARK: - Category colors
+
+    private var sidecarURL: URL {
+        tempRoot.appendingPathComponent(NoteMetadataStore.folderName, isDirectory: true)
+            .appendingPathComponent(NoteMetadataStore.fileName)
+    }
+
+    func testSetAndClearCategoryColor() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Work"))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Work"))
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(.teal, category: "Work"))
+        XCTAssertEqual(NoteStore.shared.categoryColor(category: "Work"), .teal)
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(nil, category: "Work"))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Work"))
+        // The emptied entry is dropped rather than left as `{}`.
+        let text = try String(contentsOf: sidecarURL, encoding: .utf8)
+        XCTAssertFalse(text.contains("folders"))
+    }
+
+    func testUncategorizedHasNoColor() {
+        XCTAssertFalse(NoteStore.shared.setCategoryColor(.red, category: Note.uncategorized))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: nil))
+    }
+
+    func testColorSurvivesRenameAndSitsBesideTheArchiveFlag() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Old"))
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(.purple, category: "Old"))
+        XCTAssertTrue(NoteStore.shared.setArchived(true, category: "Old"))
+        XCTAssertTrue(NoteStore.shared.renameCategory("Old", to: "New"))
+        XCTAssertEqual(NoteStore.shared.categoryColor(category: "New"), .purple)
+        XCTAssertTrue(NoteStore.shared.isArchived(category: "New"))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Old"))
+        // Clearing the archive flag keeps the color.
+        XCTAssertTrue(NoteStore.shared.setArchived(false, category: "New"))
+        XCTAssertEqual(NoteStore.shared.categoryColor(category: "New"), .purple)
+    }
+
+    func testDeletingACategoryDropsItsColor() {
+        XCTAssertTrue(NoteStore.shared.createCategory("Temp"))
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(.red, category: "Temp"))
+        XCTAssertTrue(NoteStore.shared.deleteCategory("Temp"))
+        XCTAssertTrue(NoteStore.shared.createCategory("Temp"))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Temp"))
+    }
+
+    /// A color name this build does not know reads as automatic, does not break the rest of the
+    /// file, and survives an unrelated rewrite.
+    func testUnknownColorNameDecodesAsNilAndIsKept() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Work"))
+        try FileManager.default.createDirectory(at: sidecarURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let file = """
+        {"version":1,"notes":{},"folders":{"Work":{"archived":true,"color":"chartreuse"}}}
+        """
+        try file.write(to: sidecarURL, atomically: true, encoding: .utf8)
+        NoteMetadataStore.shared.invalidateCache()
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Work"))
+        XCTAssertTrue(NoteStore.shared.isArchived(category: "Work"))
+        let note = try XCTUnwrap(NoteStore.shared.createNote(title: "A", body: "", category: nil, docType: .checklist))
+        XCTAssertEqual(NoteStore.shared.docType(of: note), .checklist)
+        XCTAssertTrue(try String(contentsOf: sidecarURL, encoding: .utf8).contains("chartreuse"))
+    }
+
+    /// The exact bytes the Android encoder must reproduce (see `NoteMetadataTest` on Android).
+    func testFolderEntryEncodesArchivedBeforeColor() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Old Stuff"))
+        XCTAssertTrue(NoteStore.shared.setArchived(true, category: "Old Stuff"))
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(.teal, category: "Old Stuff"))
+        let expected = """
+        {
+          "folders" : {
+            "Old Stuff" : {
+              "archived" : true,
+              "color" : "teal"
+            }
+          },
+          "notes" : {
+
+          },
+          "version" : 1
+        }
+        """
+        XCTAssertEqual(try String(contentsOf: sidecarURL, encoding: .utf8), expected)
+    }
+
+    /// The category manager's color menu lists Automatic plus every preset, checks the current
+    /// choice, and picking an item records it.
+    func testCategoryManagerColorMenuPicksAndChecks() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Work"))
+        let manager = CategoryManagerWindowController.shared
+        var menu = manager.colorMenu(for: "Work")
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(titles, ["Automatic"] + CategoryColor.allCases.map(\.displayName))
+        XCTAssertEqual(menu.items.first?.state, .on)
+
+        let green = try XCTUnwrap(menu.items.first { $0.title == "Green" })
+        manager.pickColor(green)
+        XCTAssertEqual(NoteStore.shared.categoryColor(category: "Work"), .green)
+        menu = manager.colorMenu(for: "Work")
+        XCTAssertEqual(menu.items.first { $0.title == "Green" }?.state, .on)
+        XCTAssertEqual(menu.items.first?.state, .off)
+
+        manager.pickColor(try XCTUnwrap(menu.items.first))
+        XCTAssertNil(NoteStore.shared.categoryColor(category: "Work"))
+    }
+
+    func testThemeCategoryColorUsesTheStoredPreset() throws {
+        XCTAssertTrue(NoteStore.shared.createCategory("Work"))
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(.blue, category: "Work"))
+        let light = NSAppearance(named: .aqua)!
+        var got: NSColor!, want: NSColor!
+        light.performAsCurrentDrawingAppearance {
+            got = Theme.categoryColor(for: "Work").usingColorSpace(.sRGB)
+            want = CategoryColor.blue.textColor.usingColorSpace(.sRGB)
+        }
+        XCTAssertEqual(got, want)
+        XCTAssertTrue(NoteStore.shared.setCategoryColor(nil, category: "Work"))
+        light.performAsCurrentDrawingAppearance {
+            got = Theme.categoryColor(for: "Work").usingColorSpace(.sRGB)
+            want = Theme.categoryTint(for: "Work").foreground.usingColorSpace(.sRGB)
+        }
+        XCTAssertEqual(got, want)
+    }
 }

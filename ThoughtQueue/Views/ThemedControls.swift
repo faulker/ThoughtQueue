@@ -170,6 +170,19 @@ final class ThemedSearchField: NSView, NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         onChange?(textField.stringValue)
     }
+
+    /// Optional handler for editing commands (`moveUp:`, `moveDown:`, `insertNewline:`,
+    /// `cancelOperation:`) so a list can be driven from the field. Return true when handled.
+    var onCommand: ((Selector) -> Bool)?
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        onCommand?(commandSelector) ?? false
+    }
+
+    /// Put the text cursor in the field.
+    func focus() {
+        window?.makeFirstResponder(textField)
+    }
 }
 
 /// A two-or-more-way segmented pill (e.g. the design's "SF Mono / Menlo" quick font toggle):

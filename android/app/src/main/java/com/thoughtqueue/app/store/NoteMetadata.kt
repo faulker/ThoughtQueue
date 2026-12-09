@@ -2,6 +2,7 @@ package com.thoughtqueue.app.store
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
@@ -25,15 +26,44 @@ enum class NoteDocType(val raw: String) {
 }
 
 /**
+ * A preset category color. Stored by raw name in a folder's metadata entry; the names are a sync
+ * format shared with the desktop's `CategoryColor`. The display colors live in the UI layer.
+ */
+enum class CategoryColor(val raw: String) {
+    RED("red"), ORANGE("orange"), YELLOW("yellow"), GREEN("green"), TEAL("teal"),
+    BLUE("blue"), PURPLE("purple"), PINK("pink"), GRAY("gray");
+
+    companion object {
+        /** The color for a raw name, or null when the name is unknown (e.g. from a newer app). */
+        fun fromRaw(raw: String?): CategoryColor? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+/**
+ * One category folder's recorded facts. [color] is kept as the raw string so a name this build
+ * does not know survives a rewrite. An entry equal to the default is never stored.
+ */
+data class FolderEntry(val archived: Boolean = false, val color: String? = null) {
+    val isEmpty: Boolean get() = this == FolderEntry()
+}
+
+/**
  * The on-disk shape of `.thoughtqueue/metadata.json`, byte-compatible with the desktop app's
- * Swift `Codable` file: `version`, `notes{relpath:{type}}` and `folders{name:{archived}}`.
+ * Swift `Codable` file: `version`, `notes{relpath:{type}}` and `folders{name:{archived,color}}`.
  * `folders` is omitted from the output when empty, and an empty entry is never stored.
  */
 data class MetadataFile(
     val version: Int = CURRENT_VERSION,
     val notes: Map<String, NoteDocType> = emptyMap(),
-    val archivedFolders: Set<String> = emptySet(),
+    val folders: Map<String, FolderEntry> = emptyMap(),
 ) {
+    /** Keys of the folders flagged archived. */
+    val archivedFolders: Set<String> get() = folders.filterValues { it.archived }.keys
+
+    /** [folders] with [key]'s entry replaced by [entry], dropping it when empty. */
+    fun withFolder(key: String, entry: FolderEntry): MetadataFile =
+        copy(folders = if (entry.isEmpty) folders - key else folders + (key to entry))
+
     companion object {
         const val CURRENT_VERSION = 1
         val EMPTY = MetadataFile()
@@ -58,12 +88,16 @@ data class MetadataFile(
                 notes[key] = NoteDocType.fromRaw(raw)
                     ?: throw IllegalArgumentException("unknown document type \"$raw\"")
             }
-            val archived = LinkedHashSet<String>()
+            val folders = LinkedHashMap<String, FolderEntry>()
             (root["folders"] as? JsonObject)?.forEach { (key, value) ->
-                val flag = value.jsonObject["archived"]?.jsonPrimitive
-                if (flag?.booleanOrNull == true) archived.add(key)
+                val obj = value.jsonObject
+                val entry = FolderEntry(
+                    archived = obj["archived"]?.jsonPrimitive?.booleanOrNull == true,
+                    color = (obj["color"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                )
+                if (!entry.isEmpty) folders[key] = entry
             }
-            return MetadataFile(version, notes, archived)
+            return MetadataFile(version, notes, folders)
         }
     }
 
@@ -74,9 +108,17 @@ data class MetadataFile(
     fun encode(): String {
         val sb = StringBuilder()
         sb.append("{\n")
-        if (archivedFolders.isNotEmpty()) {
+        val stored = folders.filterValues { !it.isEmpty }
+        if (stored.isNotEmpty()) {
             sb.append("  \"folders\" : ")
-            appendObject(sb, 1, archivedFolders.sorted().map { it to "{\n      \"archived\" : true\n    }" })
+            appendObject(sb, 1, stored.toSortedMap().map { (k, v) ->
+                // Sorted keys: "archived" before "color", each only when set.
+                val fields = buildList {
+                    if (v.archived) add("\"archived\" : true")
+                    v.color?.let { add("\"color\" : ${quote(it)}") }
+                }
+                k to fields.joinToString(",\n      ", "{\n      ", "\n    }")
+            })
             sb.append(",\n")
         }
         sb.append("  \"notes\" : ")
@@ -177,7 +219,11 @@ class NoteMetadataStore(root: File) {
 
     /** Whether [folder] is flagged archived. Unknown folders are visible. */
     @Synchronized
-    fun isArchived(folder: File): Boolean = key(folder, root)?.let { it in load().archivedFolders } ?: false
+    fun isArchived(folder: File): Boolean = key(folder, root)?.let { load().folders[it]?.archived } ?: false
+
+    /** The color recorded for [folder], or null when none is recorded or the name is unknown. */
+    @Synchronized
+    fun color(folder: File): CategoryColor? = key(folder, root)?.let { CategoryColor.fromRaw(load().folders[it]?.color) }
 
     // MARK: Writes
 
@@ -191,8 +237,17 @@ class NoteMetadataStore(root: File) {
     /** Flag (or, with false, clear) a category folder as archived. */
     fun setArchived(archived: Boolean, folder: File) = mutate { f ->
         val k = key(folder, root) ?: return@mutate null
-        if ((k in f.archivedFolders) == archived) return@mutate null
-        f.copy(archivedFolders = if (archived) f.archivedFolders + k else f.archivedFolders - k)
+        val entry = f.folders[k] ?: FolderEntry()
+        if (entry.archived == archived) return@mutate null
+        f.withFolder(k, entry.copy(archived = archived))
+    }
+
+    /** Record (or, with null, clear) a category folder's color. */
+    fun setColor(color: CategoryColor?, folder: File) = mutate { f ->
+        val k = key(folder, root) ?: return@mutate null
+        val entry = f.folders[k] ?: FolderEntry()
+        if (entry.color == color?.raw) return@mutate null
+        f.withFolder(k, entry.copy(color = color?.raw))
     }
 
     /** Carry a note's entry across a rename or a move to another category. */
@@ -210,7 +265,7 @@ class NoteMetadataStore(root: File) {
         if (k !in f.notes) null else f.copy(notes = f.notes - k)
     }
 
-    /** Re-key every entry under [oldFolder] to sit under [newFolder], including its archive flag. */
+    /** Re-key every entry under [oldFolder] to sit under [newFolder], including its own entry. */
     fun moveFolder(oldFolder: File, newFolder: File) = mutate { f ->
         val oldPrefix = key(oldFolder, root) ?: return@mutate null
         val newPrefix = key(newFolder, root) ?: return@mutate null
@@ -225,21 +280,21 @@ class NoteMetadataStore(root: File) {
                 notes[k] = v
             }
         }
-        var archived = f.archivedFolders
-        if (oldPrefix in archived) {
-            archived = archived - oldPrefix + newPrefix
+        var folders = f.folders
+        f.folders[oldPrefix]?.let {
+            folders = folders - oldPrefix + (newPrefix to it)
             changed = true
         }
-        if (changed) f.copy(notes = notes, archivedFolders = archived) else null
+        if (changed) f.copy(notes = notes, folders = folders) else null
     }
 
-    /** Forget everything under a folder, including its own archive flag. */
+    /** Forget everything under a folder, including its own entry (archive flag, color). */
     fun forgetFolder(folder: File) = mutate { f ->
         val prefix = key(folder, root) ?: return@mutate null
         val notes = f.notes.filterKeys { !it.startsWith("$prefix/") }
-        val archived = f.archivedFolders - prefix
-        if (notes.size == f.notes.size && archived.size == f.archivedFolders.size) null
-        else f.copy(notes = notes, archivedFolders = archived)
+        val folders = f.folders - prefix
+        if (notes.size == f.notes.size && folders.size == f.folders.size) null
+        else f.copy(notes = notes, folders = folders)
     }
 
     // MARK: Persistence

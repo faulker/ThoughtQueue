@@ -74,6 +74,76 @@ final class StatusItemMenuTests: XCTestCase {
         }
     }
 
+    // MARK: - Click routing
+
+    func testStatusItemActionRoutesByTypeAndCount() {
+        XCTAssertEqual(AppDelegate.statusItemAction(eventType: .rightMouseUp, clickCount: 1), .contextMenu)
+        XCTAssertEqual(AppDelegate.statusItemAction(eventType: .rightMouseUp, clickCount: 2), .contextMenu)
+        XCTAssertEqual(AppDelegate.statusItemAction(eventType: .leftMouseUp, clickCount: 1), .popover)
+        XCTAssertEqual(AppDelegate.statusItemAction(eventType: .leftMouseUp, clickCount: 2), .workingDocument)
+    }
+
+    func testQuickSecondClickWhilePopoverIsOpenOpensWorkingDocument() {
+        let decision = PopoverController.statusClickWhileOpen(
+            isRightClick: false, clickCount: 1, secondsSinceOpen: 0.2, doubleClickInterval: 0.5)
+        XCTAssertEqual(decision, .workingDocument)
+    }
+
+    func testWindowServerDoubleClickCountsEvenWhenSlowByOurClock() {
+        let decision = PopoverController.statusClickWhileOpen(
+            isRightClick: false, clickCount: 2, secondsSinceOpen: 0.9, doubleClickInterval: 0.5)
+        XCTAssertEqual(decision, .workingDocument)
+    }
+
+    func testSlowSecondClickJustClosesThePopover() {
+        let decision = PopoverController.statusClickWhileOpen(
+            isRightClick: false, clickCount: 1, secondsSinceOpen: 2, doubleClickInterval: 0.5)
+        XCTAssertEqual(decision, .close)
+    }
+
+    func testRightClickWhilePopoverIsOpenPassesThroughToTheMenu() {
+        let decision = PopoverController.statusClickWhileOpen(
+            isRightClick: true, clickCount: 2, secondsSinceOpen: 0.1, doubleClickInterval: 0.5)
+        XCTAssertEqual(decision, .closeAndPassThrough)
+    }
+
+    // MARK: - Working document picker
+
+    func testPickingANoteSetsTheWorkingDocumentAndOpensIt() {
+        let prefs = PreferencesManager.shared
+        let saved = prefs.workingDocumentURL
+        defer { prefs.workingDocumentURL = saved }
+
+        let date = Date()
+        let notes = ["Alpha", "Beta"].map {
+            Note(url: tempRoot.appendingPathComponent("\($0).md"), title: $0, category: nil,
+                 createdAt: date, modifiedAt: date)
+        }
+        let picker = WorkingDocumentPickerWindowController(notes: notes)
+        var opened: Note?
+        picker.opener = { opened = $0 }
+
+        picker.choose(at: 1)
+
+        XCTAssertEqual(prefs.workingDocumentURL?.path, notes[1].url.path)
+        XCTAssertEqual(opened?.url, notes[1].url)
+    }
+
+    func testPickingOutOfRangeDoesNothing() {
+        let prefs = PreferencesManager.shared
+        let saved = prefs.workingDocumentURL
+        defer { prefs.workingDocumentURL = saved }
+        prefs.workingDocumentURL = nil
+
+        let picker = WorkingDocumentPickerWindowController(notes: [])
+        var opened = false
+        picker.opener = { _ in opened = true }
+        picker.choose(at: 0)
+
+        XCTAssertNil(prefs.workingDocumentURL)
+        XCTAssertFalse(opened)
+    }
+
     func testResolveConflictsItemAppearsWhenConflictsExist() {
         delegate.openConflictsProvider = { [SyncState.Conflict(key: "a.md", detectedAt: Date())] }
         withStorageMode("s3") {

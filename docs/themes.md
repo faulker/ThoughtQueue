@@ -53,6 +53,8 @@ A minimal theme only needs a name and appearance plus whatever you want to chang
 | `accentSelectionBackground` | Subtle selected list row |
 | `danger` | Delete prompts and errors |
 | `iconHoverBackground` | Background behind a hovered icon button (usually translucent) |
+| `codeBackground` | Shaded box behind code blocks and inline code in rendered notes |
+| `codeText` | Text color of code in rendered notes |
 
 ## Complete example
 
@@ -78,7 +80,9 @@ Save this as `Ember.json` in the Themes folder and press Reload.
     "accentSoftBorder": "#643a27",
     "accentSelectionBackground": "#30261f",
     "danger": "#ff6b6b",
-    "iconHoverBackground": "#ffffff1a"
+    "iconHoverBackground": "#ffffff1a",
+    "codeBackground": "#2a221d",
+    "codeText": "#f0c8a8"
   },
   "categoryTints": [
     { "background": "#3d2a1f", "foreground": "#f0a878" },

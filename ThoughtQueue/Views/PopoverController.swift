@@ -6,11 +6,49 @@ final class PopoverController: NSObject, NSPopoverDelegate {
     private let viewController = PopoverViewController()
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
+    /// Event timestamp (seconds since boot) of the click that opened the popover.
+    private var openedAt: TimeInterval = 0
+
+    /// The menu bar button the popover hangs from. A press on it while the popover is up is
+    /// handled here (see `statusClickWhileOpen`), never by the button itself.
+    weak var statusButton: NSView?
+    /// Called when the press on `statusButton` is the second half of a double-click.
+    var onStatusDoubleClick: (() -> Void)?
+
+    /// What a press on the status button does while the popover is showing.
+    enum StatusClickWhileOpen: Equatable {
+        /// Second click of a double: close the popover and open the working document.
+        case workingDocument
+        /// A later left click: just close the popover (a toggle).
+        case close
+        /// Right click: close the popover and let the button show its menu.
+        case closeAndPassThrough
+    }
+
+    /// Decide what a press on the status button means while the popover is showing. Pure so it is
+    /// testable without NSEvents. A press counts as the second half of a double-click if the
+    /// window server says so (`clickCount >= 2`) or if it lands within `doubleClickInterval` of
+    /// the click that opened the popover, which covers the click count being reset by the
+    /// popover taking key status in between.
+    static func statusClickWhileOpen(isRightClick: Bool, clickCount: Int,
+                                     secondsSinceOpen: TimeInterval,
+                                     doubleClickInterval: TimeInterval) -> StatusClickWhileOpen {
+        if isRightClick { return .closeAndPassThrough }
+        if clickCount >= 2 || (secondsSinceOpen >= 0 && secondsSinceOpen <= doubleClickInterval) {
+            return .workingDocument
+        }
+        return .close
+    }
 
     override init() {
         super.init()
         popover.contentViewController = viewController
-        popover.behavior = .transient
+        // Not `.transient`: a transient popover dismisses itself on the status button's next
+        // mouse-down, which both swallowed the second click of a double-click and made a slow
+        // second click close then instantly reopen the popover. Our own monitors below do all of
+        // the dismissing instead, so every press on the button is routed deliberately.
+        popover.behavior = .applicationDefined
         popover.delegate = self
         popover.contentSize = NSSize(width: 380, height: 440)
         viewController.onRequestClose = { [weak self] in self?.popover.close() }
@@ -27,9 +65,12 @@ final class PopoverController: NSObject, NSPopoverDelegate {
             // the popover to match it explicitly, freshly on every open in case the theme
             // changed since the last time it was shown.
             popover.appearance = NSApp.effectiveAppearance
+            // The sort toggle only lasts for one showing; every open starts from the preference.
+            viewController.sort = PreferencesManager.shared.popoverSort
             viewController.reload()
             popover.show(relativeTo: rect, of: view, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
+            openedAt = NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
             startEventMonitors()
         }
     }
@@ -46,17 +87,59 @@ final class PopoverController: NSObject, NSPopoverDelegate {
             }
         }
         if localMonitor == nil {
-            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-                guard let self, let popoverWindow = self.popover.contentViewController?.view.window else { return event }
-                if event.window !== popoverWindow { self.popover.close() }
-                return event
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                self?.handleLocalEvent(event) ?? event
             }
+        }
+        if resignObserver == nil {
+            // A transient popover closed when the app lost focus; keep that behavior.
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.popover.close() }
+        }
+    }
+
+    /// Route an in-app event while the popover is showing. Returns nil to swallow the event.
+    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        guard popover.isShown, let popoverWindow = popover.contentViewController?.view.window else { return event }
+
+        if event.type == .keyDown {
+            // Escape closes, as it did for the transient popover.
+            if event.keyCode == 53, event.window === popoverWindow {
+                popover.close()
+                return nil
+            }
+            return event
+        }
+
+        if event.window === popoverWindow { return event }
+
+        guard let button = statusButton, event.window === button.window,
+              button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else {
+            popover.close()
+            return event
+        }
+
+        let decision = Self.statusClickWhileOpen(
+            isRightClick: event.type == .rightMouseDown, clickCount: event.clickCount,
+            secondsSinceOpen: event.timestamp - openedAt, doubleClickInterval: NSEvent.doubleClickInterval)
+        popover.close()
+        switch decision {
+        case .workingDocument:
+            onStatusDoubleClick?()
+            return nil
+        case .close:
+            // Swallowed so the button's mouse-up action does not reopen the popover.
+            return nil
+        case .closeAndPassThrough:
+            return event
         }
     }
 
     func popoverDidClose(_ notification: Notification) {
         if let g = globalMonitor { NSEvent.removeMonitor(g); globalMonitor = nil }
         if let l = localMonitor { NSEvent.removeMonitor(l); localMonitor = nil }
+        if let r = resignObserver { NotificationCenter.default.removeObserver(r); resignObserver = nil }
     }
 }
 
@@ -64,10 +147,21 @@ final class PopoverViewController: NSViewController {
     var onRequestClose: (() -> Void)?
 
     private var searchField: ThemedSearchField!
+    private var sortButton: ToggleIconButton!
     private var stackView: NSStackView!
     private var allNotes: [Note] = []
     private var filtered: [Note] = []
     private var reloadWorkItem: DispatchWorkItem?
+
+    /// Order of the list while the search field is empty. Reset from the preference on each
+    /// open; the header button flips it for the current showing only.
+    var sort: PopoverSort = PreferencesManager.shared.popoverSort {
+        didSet {
+            guard sort != oldValue else { return }
+            updateSortButton()
+            if isViewLoaded { rebuild() }
+        }
+    }
 
     override func loadView() {
         let container = ThemedSurfaceView(frame: NSRect(x: 0, y: 0, width: 380, height: 440))
@@ -89,6 +183,18 @@ final class PopoverViewController: NSViewController {
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.onChange = { [weak self] _ in self?.applyFilter() }
         container.addSubview(searchField)
+
+        sortButton = ToggleIconButton(title: "", target: self, action: #selector(toggleSort))
+        sortButton.bezelStyle = .inline
+        sortButton.isBordered = false
+        sortButton.imagePosition = .imageOnly
+        sortButton.imageScaling = .scaleProportionallyDown
+        sortButton.contentTintColor = Theme.iconStroke
+        sortButton.wantsLayer = true
+        sortButton.layer?.cornerRadius = Theme.radiusSmall
+        sortButton.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(sortButton)
+        updateSortButton()
 
         stackView = NSStackView()
         stackView.orientation = .vertical
@@ -126,7 +232,12 @@ final class PopoverViewController: NSViewController {
         NSLayoutConstraint.activate([
             searchField.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
             searchField.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            searchField.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            searchField.trailingAnchor.constraint(equalTo: sortButton.leadingAnchor, constant: -6),
+
+            sortButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            sortButton.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+            sortButton.widthAnchor.constraint(equalToConstant: Theme.metric(28)),
+            sortButton.heightAnchor.constraint(equalToConstant: Theme.metric(28)),
 
             scrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -195,10 +306,59 @@ final class PopoverViewController: NSViewController {
             return
         }
 
-        for note in filtered {
-            let row = NoteRowView(note: note, compact: true) { [weak self] in self?.onRequestClose?() }
-            stackView.addArrangedSubview(row)
+        let query = (searchField?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A search keeps its fuzzy ranking; grouping only applies to the full, unfiltered list.
+        guard query.isEmpty, sort == .category else {
+            filtered.forEach(addRow)
+            return
         }
+        for group in NoteSorting.grouped(filtered) {
+            stackView.addArrangedSubview(groupHeader(group.category))
+            group.notes.forEach(addRow)
+        }
+    }
+
+    /// Append one compact note row to the list.
+    private func addRow(_ note: Note) {
+        let row = NoteRowView(note: note, compact: true) { [weak self] in self?.onRequestClose?() }
+        stackView.addArrangedSubview(row)
+    }
+
+    /// Small category caption shown above each group when sorting by category.
+    private func groupHeader(_ name: String) -> NSView {
+        let label = NSTextField(labelWithString: name.uppercased())
+        label.font = Theme.body(10.5, weight: .semibold)
+        label.textColor = Theme.categoryColor(for: name)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Indent to line up with row text, with a little air above each group.
+        let wrapper = NSView()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+        ])
+        return wrapper
+    }
+
+    /// Flip between last-edited and category order for this showing of the popover.
+    @objc private func toggleSort() {
+        sort = sort == .lastEdited ? .category : .lastEdited
+    }
+
+    /// Reflect the current sort in the header button: icon, tooltip, and active fill.
+    private func updateSortButton() {
+        guard let sortButton else { return }
+        let grouped = sort == .category
+        let symbol = grouped ? "folder" : "clock"
+        let tip = grouped ? "Grouped by category (click to sort by last edited)" : "Sorted by last edited (click to group by category)"
+        sortButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        sortButton.toolTip = tip
+        sortButton.isActive = grouped
+        sortButton.contentTintColor = grouped ? Theme.accentBorder : Theme.iconStroke
     }
 
     @objc private func addNote() {

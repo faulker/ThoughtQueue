@@ -244,6 +244,17 @@ class NoteStoreTest {
         assertFalse(store.isArchived("Old"))
     }
 
+    @Test fun categoryColorFollowsRenameAndDropsOnDelete() {
+        create("a", cat = "Old")
+        assertTrue(store.setCategoryColor(CategoryColor.BLUE, "Old"))
+        store.renameCategory("Old", "New")
+        assertEquals(CategoryColor.BLUE, store.categoryColor("New"))
+        assertEquals(mapOf("New" to CategoryColor.BLUE), store.categoryColors())
+        assertNull(store.categoryColor(null))
+        store.deleteCategory("New")
+        assertTrue(store.categoryColors().isEmpty())
+    }
+
     @Test fun deletingAnArchivedCategoryDropsTheFlagAndShowsRelocatedNotes() {
         create("a", cat = "Old")
         store.setArchived(true, "Old")

@@ -1,6 +1,6 @@
 import Cocoa
 
-/// Singleton window for adding, renaming, archiving, and deleting category folders.
+/// Singleton window for adding, renaming, coloring, archiving, and deleting category folders.
 final class CategoryManagerWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     static let shared = CategoryManagerWindowController()
 
@@ -9,6 +9,7 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
     private var addButton: ThemedButton!
     private var renameButton: ThemedButton!
     private var archiveButton: ThemedButton!
+    private var colorButton: ThemedButton!
     private var deleteButton: ThemedButton!
 
     static let contentSize = NSSize(width: 520, height: 360)
@@ -21,7 +22,7 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
             defer: false
         )
         window.title = "Categories"
-        window.minSize = NSSize(width: 460, height: 280)
+        window.minSize = NSSize(width: 520, height: 280)
         window.center()
         self.init(window: window)
         setupUI()
@@ -78,6 +79,8 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
         renameButton = ThemedButton(title: "Rename", prominent: false, target: self, action: #selector(renameCategory))
         archiveButton = ThemedButton(title: "Archive", prominent: false, target: self, action: #selector(toggleArchive))
         deleteButton = ThemedButton(title: "Delete", prominent: false, target: self, action: #selector(deleteCategory))
+        colorButton = ThemedButton(title: "Color", prominent: false, target: self, action: #selector(showColorMenuForSelection))
+        content.addSubview(colorButton)
         content.addSubview(addButton)
         content.addSubview(renameButton)
         content.addSubview(archiveButton)
@@ -105,7 +108,11 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
             renameButton.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
             renameButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
-            archiveButton.leadingAnchor.constraint(equalTo: renameButton.trailingAnchor, constant: 8),
+            colorButton.leadingAnchor.constraint(equalTo: renameButton.trailingAnchor, constant: 8),
+            colorButton.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
+            colorButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+
+            archiveButton.leadingAnchor.constraint(equalTo: colorButton.trailingAnchor, constant: 8),
             archiveButton.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
             archiveButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
@@ -146,6 +153,7 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
         let hasSelection = selectedCategory() != nil
         renameButton.isEnabled = hasSelection
         archiveButton.isEnabled = hasSelection
+        colorButton.isEnabled = hasSelection
         deleteButton.isEnabled = hasSelection
         if let name = selectedCategory(), NoteStore.shared.isArchived(category: name) {
             archiveButton.title = "Unarchive"
@@ -207,6 +215,60 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
         }
     }
 
+    /// The preset color menu for `category`: one item per `CategoryColor` (swatch, name, a
+    /// checkmark on the current choice) plus "Automatic" to clear it.
+    func colorMenu(for category: String) -> NSMenu {
+        let menu = NSMenu()
+        let current = NoteStore.shared.categoryColor(category: category)
+
+        let automatic = NSMenuItem(title: "Automatic", action: #selector(pickColor(_:)), keyEquivalent: "")
+        automatic.target = self
+        automatic.image = CategoryColor.swatchImage(Theme.categoryTint(for: category).foreground)
+        automatic.representedObject = ["category": category]
+        automatic.state = current == nil ? .on : .off
+        menu.addItem(automatic)
+        menu.addItem(.separator())
+
+        for color in CategoryColor.allCases {
+            let item = NSMenuItem(title: color.displayName, action: #selector(pickColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = CategoryColor.swatchImage(color.textColor)
+            item.representedObject = ["category": category, "color": color.rawValue]
+            item.state = current == color ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    /// Open the color menu under the Color button for the selected category.
+    @objc private func showColorMenuForSelection() {
+        guard let current = selectedCategory() else { return }
+        colorMenu(for: current).popUp(positioning: nil, at: NSPoint(x: 0, y: colorButton.bounds.height + 4),
+                                      in: colorButton)
+    }
+
+    /// Open the color menu under a row's swatch (the swatch button's tag is its row).
+    @objc private func showColorMenuForSwatch(_ sender: NSButton) {
+        guard categories.indices.contains(sender.tag) else { return }
+        colorMenu(for: categories[sender.tag]).popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4),
+                                                     in: sender)
+    }
+
+    /// Apply a color menu choice. A missing "color" key means Automatic (clear).
+    @objc func pickColor(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: String], let category = info["category"] else { return }
+        let color = info["color"].flatMap(CategoryColor.init(rawValue:))
+        guard NoteStore.shared.setCategoryColor(color, category: category) else {
+            ToastWindow.show(message: "Could not update category")
+            return
+        }
+        reload()
+        if let row = categories.firstIndex(of: category) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            updateButtonState()
+        }
+    }
+
     /// Confirm and delete the selected category, moving its notes to Uncategorized.
     @objc private func deleteCategory() {
         guard let current = selectedCategory() else { return }
@@ -253,19 +315,20 @@ final class CategoryManagerWindowController: NSWindowController, NSTableViewData
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let name = categories[row]
-        let tint = Theme.categoryTint(for: name)
 
-        let swatch = NSView()
-        swatch.wantsLayer = true
-        swatch.layer?.backgroundColor = tint.foreground.cgColor
-        swatch.layer?.cornerRadius = 4
+        // Clicking the swatch opens the color menu for this row.
+        let swatch = NSButton(image: CategoryColor.swatchImage(Theme.categoryColor(for: name), size: 10),
+                              target: self, action: #selector(showColorMenuForSwatch(_:)))
+        swatch.isBordered = false
+        swatch.tag = row
+        swatch.toolTip = "Change color"
         swatch.translatesAutoresizingMaskIntoConstraints = false
-        swatch.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        swatch.heightAnchor.constraint(equalToConstant: 10).isActive = true
+        swatch.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        swatch.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
         let label = NSTextField(labelWithString: name)
         label.font = Theme.body(13, weight: .medium)
-        label.textColor = Theme.textPrimary
+        label.textColor = Theme.categoryColor(for: name)
         label.lineBreakMode = .byTruncatingTail
 
         let count = NoteStore.shared.notes(in: name).count

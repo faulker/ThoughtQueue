@@ -1,5 +1,6 @@
 package com.thoughtqueue.app.sync
 
+import com.thoughtqueue.app.store.CategoryColor
 import com.thoughtqueue.app.store.MetadataFile
 import com.thoughtqueue.app.store.NoteDocType
 import com.thoughtqueue.app.store.NoteStore
@@ -40,7 +41,8 @@ class InteropFixtureTest {
         {
           "folders" : {
             "Old Stuff" : {
-              "archived" : true
+              "archived" : true,
+              "color" : "teal"
             }
           },
           "notes" : {
@@ -110,6 +112,7 @@ class InteropFixtureTest {
 
         // The archived folder's notes are hidden from the list but still in the store.
         assertTrue(store.isArchived("Old Stuff"))
+        assertEquals(CategoryColor.TEAL, store.categoryColor("Old Stuff"))
         assertFalse(store.visibleNotes().any { it.title == "ancient" })
         assertEquals(4, store.allNotes().size)
 
@@ -143,6 +146,8 @@ class InteropFixtureTest {
         assertEquals(NoteDocType.CHECKLIST, decoded.notes["$category/Plain note.md"])
         assertEquals(NoteDocType.CHECKLIST, decoded.notes[checklistKey])
         assertEquals(setOf("Old Stuff"), decoded.archivedFolders)
+        assertEquals("teal", decoded.folders["Old Stuff"]?.color)
+        assertTrue("folder entry kept in desktop shape", uploaded.contains("\"archived\" : true,\n      \"color\" : \"teal\""))
         assertTrue("Swift-style escaping kept", uploaded.contains("Café Ideas\\/Plain note.md"))
 
         // settings.plist was never rewritten, so it was never uploaded again.

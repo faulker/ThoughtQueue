@@ -61,6 +61,12 @@ enum CmdQAction: String, CaseIterable {
     case nothing
 }
 
+/// How the menu bar popover orders its notes when the search field is empty.
+enum PopoverSort: String, CaseIterable {
+    case lastEdited  // newest edit first
+    case category    // grouped by category, newest edit first within each group
+}
+
 /// UserDefaults-backed app configuration. Never writes anything into the store folder.
 final class PreferencesManager {
     static let shared = PreferencesManager()
@@ -79,6 +85,7 @@ final class PreferencesManager {
         static let noteEditMode = "noteEditMode"
         static let cmdQAction = "cmdQAction"
         static let confirmQuit = "confirmQuit"
+        static let popoverSort = "popoverSort"
         static let toastTimeout = "toastTimeout"
         static let openWithActions = "openWithActions"
         static let autoIntelEnabled = "autoIntelEnabled"
@@ -122,6 +129,7 @@ final class PreferencesManager {
         Keys.quickCaptureKeyCode, Keys.quickCaptureModifiers,
         Keys.detailedCaptureKeyCode, Keys.detailedCaptureModifiers,
         Keys.clickBehavior, Keys.noteEditMode, Keys.cmdQAction, Keys.confirmQuit,
+        Keys.popoverSort,
         Keys.toastTimeout, Keys.openWithActions, Keys.autoIntelEnabled,
         Keys.editorFontName, Keys.editorFontSize,
         Keys.uiFontFamily, Keys.uiFontScale,
@@ -430,6 +438,15 @@ final class PreferencesManager {
     var cmdQAction: CmdQAction {
         get { CmdQAction(rawValue: defaults.string(forKey: Keys.cmdQAction) ?? "") ?? .quit }
         set { defaults.set(newValue.rawValue, forKey: Keys.cmdQAction) }
+    }
+
+    // MARK: - Popover
+
+    /// Default sort for the menu bar popover's list. Each open starts from this. Defaults to
+    /// last edited.
+    var popoverSort: PopoverSort {
+        get { PopoverSort(rawValue: defaults.string(forKey: Keys.popoverSort) ?? "") ?? .lastEdited }
+        set { defaults.set(newValue.rawValue, forKey: Keys.popoverSort) }
     }
 
     /// Whether Cmd+Q asks before quitting. On by default.

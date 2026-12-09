@@ -207,4 +207,54 @@ final class ThemeTests: XCTestCase {
         XCTAssertTrue(PreferencesManager.syncableKeys.contains("lightThemeID"))
         XCTAssertTrue(PreferencesManager.syncableKeys.contains("darkThemeID"))
     }
+    // MARK: - Category colors
+
+    /// The auto tint hash must match Java's `String.hashCode` so Android picks the same tint.
+    func testJavaHashCodeMatchesJava() {
+        XCTAssertEqual(Theme.javaHashCode(""), 0)
+        XCTAssertEqual(Theme.javaHashCode("Work"), 2702129)
+        XCTAssertEqual(Theme.javaHashCode("Caf\u{E9} Ideas"), -516342371)
+        XCTAssertEqual(Theme.javaHashCode("Packing \u{2615} list"), 2014884032)
+        XCTAssertEqual(Theme.javaHashCode("\u{1F600} emoji"), -1572615351) // surrogate pair
+    }
+
+    /// The automatic tint is a pure function of the name (floor-mod of the Java hash), so it is
+    /// the same on every launch and never indexes out of range for a negative hash.
+    func testAutoTintIsStableAndHandlesNegativeHashes() {
+        let light = NSAppearance(named: .aqua)!
+        let tints = ThemePalette.organicLight.categoryTints
+        for name in ["Work", "Caf\u{E9} Ideas", "\u{1F600} emoji"] {
+            let hash = Int(Theme.javaHashCode(name))
+            let expected = tints[((hash % tints.count) + tints.count) % tints.count].foreground
+            var resolved: NSColor!
+            light.performAsCurrentDrawingAppearance {
+                resolved = Theme.categoryTint(for: name).foreground.usingColorSpace(.sRGB)
+            }
+            XCTAssertEqual(rgba(resolved), rgba(expected), name)
+        }
+    }
+
+    /// WCAG relative luminance of an sRGB color.
+    private func luminance(_ color: NSColor) -> Double {
+        let c = color.usingColorSpace(.sRGB)!
+        func channel(_ v: CGFloat) -> Double {
+            let v = Double(v)
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(c.redComponent) + 0.7152 * channel(c.greenComponent) + 0.0722 * channel(c.blueComponent)
+    }
+
+    /// Every preset reads at WCAG AA (4.5:1) against each built-in theme's surface.
+    func testPresetColorsAreReadableOnBuiltInSurfaces() {
+        for palette in ThemePalette.builtIns {
+            let appearance = NSAppearance(named: palette.appearance == .dark ? .darkAqua : .aqua)!
+            for color in CategoryColor.allCases {
+                var text: NSColor!
+                appearance.performAsCurrentDrawingAppearance { text = color.textColor.usingColorSpace(.sRGB) }
+                let a = luminance(text), b = luminance(palette.surface)
+                let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(color.rawValue) on \(palette.id)")
+            }
+        }
+    }
 }

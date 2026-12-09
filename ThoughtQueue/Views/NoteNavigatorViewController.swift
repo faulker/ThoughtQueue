@@ -335,12 +335,14 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
         return groupRow(named: node.category ?? "", archived: node.isArchived)
     }
 
-    /// A category header row: small caps label in the design's sage accent.
+    /// A category header row: small caps label in the category's color (sage accent for
+    /// Uncategorized).
     /// Archived folders use a quieter color plus an archive-box glyph so they read as stored away.
     private func groupRow(named name: String, archived: Bool) -> NSView {
         let label = NSTextField(labelWithString: name.uppercased())
         label.font = Theme.body(10.5, weight: .semibold)
-        label.textColor = archived ? Theme.textSecondary : Theme.accentBorder
+        label.textColor = archived ? Theme.textSecondary
+            : (name.isEmpty || name == Note.uncategorized ? Theme.accentBorder : Theme.categoryColor(for: name))
         label.lineBreakMode = .byTruncatingTail
 
         var views: [NSView] = [label]

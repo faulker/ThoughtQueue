@@ -340,6 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.target = self
             ReviewToast.shared.anchorButton = button
+            // While the popover is up it owns presses on the button, so the second click of a
+            // double-click arrives here rather than through `handleClick`.
+            popoverController.statusButton = button
+            popoverController.onStatusDoubleClick = { [weak self] in self?.openWorkingDocument() }
         }
     }
 
@@ -377,7 +381,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// The single-click action is deliberately not deferred waiting on a possible second click:
     /// that would add `NSEvent.doubleClickInterval` of lag to every popover open. Instead the
-    /// first click of a double opens the popover as usual and the second click dismisses it.
+    /// first click of a double opens the popover as usual. Its second press normally never
+    /// reaches this method: the open popover's event monitor claims it and routes it through
+    /// `PopoverController.statusClickWhileOpen`. The `clickCount >= 2` branch here covers a
+    /// double-click that arrives with the popover already closed.
     static func statusItemAction(eventType: NSEvent.EventType, clickCount: Int) -> StatusItemAction {
         if eventType == .rightMouseUp { return .contextMenu }
         return clickCount >= 2 ? .workingDocument : .popover
@@ -396,8 +403,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Open a window on the note set as the working document. A missing file only shows a toast;
-    /// the preference is kept because the file may come back (cloud drive, sync).
+    /// Open a window on the note set as the working document. When none is set, or its file is
+    /// missing, show a picker to choose one instead. The stored preference is only replaced if
+    /// the user picks a note, because a missing file may come back (cloud drive, sync).
     func openWorkingDocument() {
         if let note = NoteStore.shared.workingDocumentNote {
             NoteWindowController.show(note: note)
@@ -405,9 +413,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if PreferencesManager.shared.workingDocumentURL != nil {
             log.warning("Working document missing")
-            ToastWindow.show(message: "Working document is missing")
+            WorkingDocumentPickerWindowController.show(message: "Working document is missing. Choose another")
         } else {
-            ToastWindow.show(message: "No working document set")
+            WorkingDocumentPickerWindowController.show(message: "Choose a working document")
         }
     }
 

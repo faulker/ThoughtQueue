@@ -456,8 +456,40 @@ final class ModeSwitchingTextView: NSTextView {
         if !isEditable, event.clickCount >= threshold, let activate = onActivateEditing {
             activate()
         }
-        super.mouseDown(with: event)
+        let optionDrag = isEditable && event.clickCount == 1 && event.modifierFlags.contains(.option)
+        let downPoint = convert(event.locationInWindow, from: nil)
+        super.mouseDown(with: event) // runs AppKit's drag loop, returning after mouse-up
+        if optionDrag, let up = NSApp.currentEvent, up.type == .leftMouseUp {
+            snapVerticalDragToCarets(from: downPoint, to: convert(up.locationInWindow, from: nil))
+        }
     }
+
+    /// AppKit turns a sideways Option-drag into a rectangular selection (one range per line,
+    /// which `setSelectedRanges` already records as cursors). A straight-down drag has no
+    /// width, though, and AppKit then falls back to an ordinary linear selection (or one
+    /// character per line when the x drifts a little). When the drag barely moved sideways
+    /// the user wants a caret on each line it crossed, at the column where it started, so this
+    /// builds those carets from the layout directly.
+    private func snapVerticalDragToCarets(from down: NSPoint, to up: NSPoint) {
+        guard abs(up.x - down.x) < Self.verticalDragTolerance,
+              let layoutManager, let textContainer else { return }
+        let origin = textContainerOrigin
+        let top = min(down.y, up.y) - origin.y
+        let bottom = max(down.y, up.y) - origin.y
+
+        var carets: [MultiCursorEditing.Cursor] = []
+        let glyphs = layoutManager.glyphRange(for: textContainer)
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in
+            guard rect.maxY > top, rect.minY <= bottom else { return }
+            let point = NSPoint(x: down.x, y: origin.y + rect.midY)
+            carets.append(.caret(self.characterIndexForInsertion(at: point)))
+        }
+        guard carets.count > 1 else { return }
+        setCursors(carets)
+    }
+
+    /// How far (points) an Option-drag may drift sideways and still count as placing carets.
+    static let verticalDragTolerance: CGFloat = 6
 
     // MARK: - Cursor
 
@@ -493,10 +525,291 @@ final class ModeSwitchingTextView: NSTextView {
         return true
     }
 
-    /// Pasting while read-only activates editing so the paste has somewhere to go.
+    /// Pasting while read-only activates editing so the paste has somewhere to go. With
+    /// several cursors the pasted text lands at each of them.
     override func paste(_ sender: Any?) {
         if !isEditable { onActivateEditing?() }
+        if let cursors = activeCursors,
+           let pasted = NSPasteboard.general.string(forType: .string) {
+            applyEdits(MultiCursorEditing.insertion(pasted, at: cursors))
+            return
+        }
         super.paste(sender)
+    }
+
+    // MARK: - Multi-cursor editing
+
+    /// Every cursor while more than one is active (Option-drag makes them), else nil.
+    ///
+    /// NSTextView keeps several non-empty selections but collapses several carets into one, so
+    /// the full set lives here; super's selection mirrors it as closely as it allows (see
+    /// `setCursors`), and `draw(_:)` paints the carets super does not know about.
+    private(set) var multiCursors: [MultiCursorEditing.Cursor]?
+    /// Set while this class drives the selection itself, so `setSelectedRanges` does not
+    /// mistake its own updates (or AppKit's mid-edit fix-ups) for a new user selection.
+    private var isDrivingSelection = false
+
+    /// The cursor set when multi-cursor editing applies: editable, more than one cursor, and
+    /// not composing marked text (an input method owns that state).
+    private var activeCursors: [MultiCursorEditing.Cursor]? {
+        guard isEditable, !hasMarkedText(), let cursors = multiCursors, cursors.count > 1 else {
+            return nil
+        }
+        return cursors
+    }
+
+    /// Record every selection AppKit or the user asks for, including the zero-width per-line
+    /// ranges of an Option-drag that super would otherwise drop.
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity,
+                                    stillSelecting: Bool) {
+        if !isDrivingSelection {
+            let length = (string as NSString).length
+            let cursors = MultiCursorEditing.clamped(ranges.map { .init(range: $0.rangeValue) },
+                                                     length: length)
+            let wasMulti = multiCursors != nil
+            multiCursors = cursors.count > 1 ? cursors : nil
+            if wasMulti || multiCursors != nil { needsDisplay = true }
+        }
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+
+    /// Replace the cursor set and mirror it into super's selection: the non-empty ranges when
+    /// there are any (super highlights those natively), otherwise just the first caret.
+    func setCursors(_ cursors: [MultiCursorEditing.Cursor]) {
+        let merged = MultiCursorEditing.clamped(cursors, length: (string as NSString).length)
+        guard !merged.isEmpty else { return }
+        multiCursors = merged.count > 1 ? merged : nil
+
+        let selections = merged.map(\.range).filter { $0.length > 0 }
+        let mirrored = selections.isEmpty ? [merged[0].range] : selections
+        isDrivingSelection = true
+        super.setSelectedRanges(mirrored.map { NSValue(range: $0) },
+                                affinity: .downstream, stillSelecting: false)
+        isDrivingSelection = false
+        if let last = merged.last { scrollRangeToVisible(last.range) }
+        needsDisplay = true
+    }
+
+    /// Apply per-cursor edits as one change: a single `shouldChangeText` / `didChangeText`
+    /// pair, so the delegate's dirty tracking fires once and one Cmd+Z undoes every cursor.
+    private func applyEdits(_ edits: [MultiCursorEditing.Edit]) {
+        guard let textStorage else { return }
+        let plan = MultiCursorEditing.plan(edits)
+        guard !plan.edits.isEmpty else {
+            setCursors(plan.carets)
+            return
+        }
+        guard shouldChangeText(inRanges: plan.edits.map { NSValue(range: $0.range) },
+                               replacementStrings: plan.edits.map(\.replacement)) else { return }
+
+        isDrivingSelection = true
+        textStorage.beginEditing()
+        for edit in plan.edits.reversed() {
+            textStorage.replaceCharacters(in: edit.range, with: NSAttributedString(
+                string: edit.replacement, attributes: typingAttributes))
+        }
+        textStorage.endEditing()
+        isDrivingSelection = false
+        didChangeText()
+        setCursors(plan.carets)
+    }
+
+    /// Move every cursor, or extend every selection.
+    private func moveCursors(_ cursors: [MultiCursorEditing.Cursor],
+                             _ movement: MultiCursorEditing.Movement, extending: Bool) {
+        setCursors(MultiCursorEditing.move(cursors, in: string as NSString,
+                                           by: movement, extending: extending))
+    }
+
+    /// Typing inserts at every cursor. Explicit replacement ranges (input methods,
+    /// autocorrect) and the single-cursor case go to super.
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        guard let cursors = activeCursors, replacementRange.location == NSNotFound else {
+            super.insertText(insertString, replacementRange: replacementRange)
+            return
+        }
+        let text = (insertString as? NSAttributedString)?.string ?? (insertString as? String) ?? ""
+        applyEdits(MultiCursorEditing.insertion(text, at: cursors))
+    }
+
+    /// Return at every cursor. The delegate's list continuation only runs for a single cursor.
+    override func insertNewline(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.insertNewline(sender) }
+        applyEdits(MultiCursorEditing.insertion("\n", at: cursors))
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.deleteBackward(sender) }
+        applyEdits(MultiCursorEditing.deleteBackward(in: string as NSString, cursors: cursors))
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.deleteForward(sender) }
+        applyEdits(MultiCursorEditing.deleteForward(in: string as NSString, cursors: cursors))
+    }
+
+    override func deleteWordBackward(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.deleteWordBackward(sender) }
+        applyEdits(MultiCursorEditing.deleteWordBackward(in: string as NSString, cursors: cursors))
+    }
+
+    override func deleteWordForward(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.deleteWordForward(sender) }
+        applyEdits(MultiCursorEditing.deleteWordForward(in: string as NSString, cursors: cursors))
+    }
+
+    override func deleteToBeginningOfLine(_ sender: Any?) {
+        guard let cursors = activeCursors else { return super.deleteToBeginningOfLine(sender) }
+        applyEdits(MultiCursorEditing.deleteToBeginningOfLine(in: string as NSString, cursors: cursors))
+    }
+
+    override func moveLeft(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveLeft(sender) }
+        moveCursors(c, .left, extending: false)
+    }
+
+    override func moveRight(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveRight(sender) }
+        moveCursors(c, .right, extending: false)
+    }
+
+    override func moveUp(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveUp(sender) }
+        moveCursors(c, .up, extending: false)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveDown(sender) }
+        moveCursors(c, .down, extending: false)
+    }
+
+    override func moveWordLeft(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveWordLeft(sender) }
+        moveCursors(c, .wordLeft, extending: false)
+    }
+
+    override func moveWordRight(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveWordRight(sender) }
+        moveCursors(c, .wordRight, extending: false)
+    }
+
+    override func moveToBeginningOfLine(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToBeginningOfLine(sender) }
+        moveCursors(c, .lineStart, extending: false)
+    }
+
+    override func moveToEndOfLine(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToEndOfLine(sender) }
+        moveCursors(c, .lineEnd, extending: false)
+    }
+
+    /// Cmd+Left is bound to this rather than `moveToBeginningOfLine:`.
+    override func moveToLeftEndOfLine(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToLeftEndOfLine(sender) }
+        moveCursors(c, .lineStart, extending: false)
+    }
+
+    /// Cmd+Right is bound to this rather than `moveToEndOfLine:`.
+    override func moveToRightEndOfLine(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToRightEndOfLine(sender) }
+        moveCursors(c, .lineEnd, extending: false)
+    }
+
+    override func moveLeftAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveLeftAndModifySelection(sender) }
+        moveCursors(c, .left, extending: true)
+    }
+
+    override func moveRightAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveRightAndModifySelection(sender) }
+        moveCursors(c, .right, extending: true)
+    }
+
+    override func moveUpAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveUpAndModifySelection(sender) }
+        moveCursors(c, .up, extending: true)
+    }
+
+    override func moveDownAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveDownAndModifySelection(sender) }
+        moveCursors(c, .down, extending: true)
+    }
+
+    override func moveWordLeftAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveWordLeftAndModifySelection(sender) }
+        moveCursors(c, .wordLeft, extending: true)
+    }
+
+    override func moveWordRightAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveWordRightAndModifySelection(sender) }
+        moveCursors(c, .wordRight, extending: true)
+    }
+
+    override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToBeginningOfLineAndModifySelection(sender) }
+        moveCursors(c, .lineStart, extending: true)
+    }
+
+    override func moveToEndOfLineAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToEndOfLineAndModifySelection(sender) }
+        moveCursors(c, .lineEnd, extending: true)
+    }
+
+    override func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToLeftEndOfLineAndModifySelection(sender) }
+        moveCursors(c, .lineStart, extending: true)
+    }
+
+    override func moveToRightEndOfLineAndModifySelection(_ sender: Any?) {
+        guard let c = activeCursors else { return super.moveToRightEndOfLineAndModifySelection(sender) }
+        moveCursors(c, .lineEnd, extending: true)
+    }
+
+    /// Escape collapses back to the first cursor.
+    override func cancelOperation(_ sender: Any?) {
+        guard let c = activeCursors else { return super.cancelOperation(sender) }
+        setCursors([.caret(c[0].head)])
+    }
+
+    /// Draw the carets super does not know about: every empty cursor except the one super's
+    /// own (blinking) insertion point already shows.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let cursors = activeCursors, window?.firstResponder === self else { return }
+        let ownCaret = selectedRanges.count == 1 ? selectedRanges[0].rangeValue : nil
+        insertionPointColor.setFill()
+        for cursor in cursors where cursor.range.length == 0 && cursor.range != ownCaret {
+            if let rect = caretRect(at: cursor.head), rect.intersects(dirtyRect) {
+                rect.fill()
+            }
+        }
+    }
+
+    /// The caret rectangle for a character offset, in view coordinates (TextKit 1 geometry).
+    func caretRect(at location: Int) -> NSRect? {
+        guard let layoutManager, let textContainer else { return nil }
+        let length = (string as NSString).length
+        let origin = textContainerOrigin
+        let lineRect: NSRect
+        let x: CGFloat
+        if location >= length {
+            // After a trailing newline (or in an empty view) the caret sits on the extra line.
+            let extra = layoutManager.extraLineFragmentRect
+            if extra != .zero {
+                lineRect = extra
+                x = layoutManager.extraLineFragmentUsedRect.minX
+            } else {
+                let last = layoutManager.glyphIndexForCharacter(at: max(length - 1, 0))
+                lineRect = layoutManager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
+                x = layoutManager.boundingRect(forGlyphRange: NSRange(location: last, length: 1),
+                                               in: textContainer).maxX
+            }
+        } else {
+            let glyph = layoutManager.glyphIndexForCharacter(at: location)
+            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            x = lineRect.minX + layoutManager.location(forGlyphAt: glyph).x
+        }
+        return NSRect(x: origin.x + x, y: origin.y + lineRect.minY, width: 1, height: lineRect.height)
     }
 }
 
@@ -826,12 +1139,18 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     // MARK: - Category
 
     /// Populate the category dropdown from the store and select the note's current category.
+    /// Each category item is drawn in its category color, which the popup also shows for the
+    /// selected item.
     private func rebuildCategoryMenu() {
         categoryPopup.removeAllItems()
         categoryPopup.addItem(withTitle: Self.uncategorizedItem)
-        let categories = NoteStore.shared.categories()
-        if !categories.isEmpty {
-            categoryPopup.addItems(withTitles: categories)
+        let font = categoryPopup.font ?? NSFont.menuFont(ofSize: 0)
+        for category in NoteStore.shared.categories() {
+            categoryPopup.addItem(withTitle: category)
+            categoryPopup.lastItem?.attributedTitle = NSAttributedString(string: category, attributes: [
+                .foregroundColor: Theme.categoryColor(for: category),
+                .font: font,
+            ])
         }
         categoryPopup.menu?.addItem(.separator())
         categoryPopup.addItem(withTitle: Self.newCategoryItem)
@@ -1266,6 +1585,93 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         textView.setSelectedRange(NSRange(location: restored, length: 0))
     }
 
+    // MARK: - Move list to its own note
+
+    /// Add "Move List to New List Note" to the right-click menu when the click lands on a task
+    /// line. Not offered in a list note, which already is one.
+    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        guard contentMode != .checklist, let line = sourceLine(atCharIndex: charIndex) else { return menu }
+        let rows = TaskList.rows(from: currentBody())
+        guard TaskList.taskBlock(in: rows, around: line) != nil else { return menu }
+
+        let item = NSMenuItem(title: "Move List to New List Note",
+                              action: #selector(moveListMenuAction(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = line
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func moveListMenuAction(_ sender: NSMenuItem) {
+        guard let line = sender.representedObject as? Int else { return }
+        moveListToNewNote(onSourceLine: line)
+    }
+
+    /// The source line under a character: the rendered task attribute, or the line number in raw text.
+    private func sourceLine(atCharIndex charIndex: Int) -> Int? {
+        guard let storage = textView.textStorage, storage.length > 0 else { return nil }
+        if isEditing {
+            let ns = textView.string as NSString
+            let clamped = min(max(charIndex, 0), ns.length)
+            return ns.substring(to: clamped).components(separatedBy: "\n").count - 1
+        }
+        guard charIndex >= 0, charIndex < storage.length else { return nil }
+        return storage.attributes(at: charIndex, effectiveRange: nil)[.tqTaskSourceLine] as? Int
+    }
+
+    /// The body the source line indices refer to: the live text when editing, else what was rendered.
+    private func currentBody() -> String {
+        isEditing ? textView.string : (renderedBody ?? NoteStore.shared.body(of: note))
+    }
+
+    /// Move the list containing source line `line` into a new checklist note in the same
+    /// category, and remove it from this note. Titled after the nearest heading above the list,
+    /// else "<note title> list". Returns the new note, or nil when nothing was moved.
+    @discardableResult
+    func moveListToNewNote(onSourceLine line: Int) -> Note? {
+        guard contentMode != .checklist else { return nil }
+        let body = currentBody()
+        if !isEditing, NoteStore.shared.body(of: note) != body {
+            renderMarkdown()
+            return nil
+        }
+        let rows = TaskList.rows(from: body)
+        guard let block = TaskList.taskBlock(in: rows, around: line) else { return nil }
+
+        var title = "\(note.title) list"
+        for row in rows[..<block.lowerBound].reversed() {
+            if case .heading(let heading) = row.kind, !heading.text.isEmpty {
+                title = heading.text
+                break
+            }
+        }
+        let listBody = rows[block].map(TaskList.line(from:)).joined(separator: "\n") + "\n"
+        guard let created = NoteStore.shared.createNote(title: title, body: listBody,
+                                                        category: note.category, docType: .checklist) else {
+            NSSound.beep()
+            ToastWindow.show(message: "Failed to create list note")
+            return nil
+        }
+
+        let remaining = TaskList.body(from: TaskList.removing(block: block, from: rows))
+        if isEditing {
+            let whole = NSRange(location: 0, length: (body as NSString).length)
+            textView.breakUndoCoalescing()
+            if textView.shouldChangeText(in: whole, replacementString: remaining) {
+                textView.textStorage?.replaceCharacters(in: whole, with: remaining)
+                textView.didChangeText()
+                saveIfDirty()
+            }
+        } else if NoteStore.shared.updateBody(of: note, body: remaining) {
+            renderMarkdown(preservingViewport: true)
+        } else {
+            ToastWindow.show(message: "Save failed")
+        }
+        NoteWindowController.show(note: created)
+        return created
+    }
+
     /// Enable the Edit menu's Toggle Task item only while editing raw markdown.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == Selector(("toggleChecklistMarkdown:")) {
@@ -1284,7 +1690,9 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
 
     /// Intercept Return so typing a task, bullet, or numbered list continues it. Everything else falls through.
     func textView(_ view: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard commandSelector == #selector(NSResponder.insertNewline(_:)), isEditing else {
+        // With several cursors, Return is a plain newline at each (ModeSwitchingTextView).
+        guard commandSelector == #selector(NSResponder.insertNewline(_:)), isEditing,
+              (view as? ModeSwitchingTextView)?.multiCursors == nil else {
             return false
         }
         return continueTaskList()

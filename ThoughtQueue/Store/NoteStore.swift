@@ -175,6 +175,22 @@ final class NoteStore {
         return true
     }
 
+    /// The preset color chosen for `category`, or nil for automatic. Uncategorized has none.
+    func categoryColor(category: String?) -> CategoryColor? {
+        guard let category, let folder = existingFolderURL(for: category) else { return nil }
+        return NoteMetadataStore.shared.color(folder: folder)
+    }
+
+    /// Record (or, with nil, clear) a category's preset color. Posts `.notesDidChange`.
+    @discardableResult
+    func setCategoryColor(_ color: CategoryColor?, category: String) -> Bool {
+        guard let folder = existingFolderURL(for: category) else { return false }
+        guard categoryColor(category: category) != color else { return true }
+        NoteMetadataStore.shared.setColor(color, folder: folder)
+        postChange()
+        return true
+    }
+
     private func collectNotes(in dir: URL, root: URL, into result: inout [Note]) {
         guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
             return

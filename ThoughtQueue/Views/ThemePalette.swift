@@ -42,6 +42,10 @@ struct ThemePalette {
     var accentSelectionBackground: NSColor
     var danger: NSColor
     var iconHoverBackground: NSColor
+    /// Shaded box behind fenced code blocks and inline code in rendered markdown.
+    var codeBackground: NSColor
+    /// Text color of code in rendered markdown.
+    var codeText: NSColor
     /// Rotating category pill tints. Never empty.
     var categoryTints: [Tint]
 
@@ -64,6 +68,8 @@ struct ThemePalette {
         ("accentSelectionBackground", \.accentSelectionBackground),
         ("danger", \.danger),
         ("iconHoverBackground", \.iconHoverBackground),
+        ("codeBackground", \.codeBackground),
+        ("codeText", \.codeText),
     ]
 
     // MARK: - Decoding
@@ -168,6 +174,8 @@ struct ThemePalette {
         accentSelectionBackground: NSColor(hex: "#ebddc5"),
         danger: NSColor(hex: "#c0301b"),
         iconHoverBackground: NSColor.black.withAlphaComponent(0.06),
+        codeBackground: NSColor(hex: "#f0e7d8"),
+        codeText: NSColor(hex: "#5a4636"),
         categoryTints: [
             Tint(background: NSColor(hex: "#fff2eb"), foreground: NSColor(hex: "#8c491a")),
             Tint(background: NSColor(hex: "#f0fae1"), foreground: NSColor(hex: "#3d472b")),
@@ -195,6 +203,8 @@ struct ThemePalette {
         accentSelectionBackground: NSColor(hex: "#332f27"),
         danger: NSColor(hex: "#ff6b52"),
         iconHoverBackground: NSColor.white.withAlphaComponent(0.10),
+        codeBackground: NSColor(hex: "#2b2721"),
+        codeText: NSColor(hex: "#e2c9a6"),
         categoryTints: [
             Tint(background: NSColor(hex: "#3a2a1f"), foreground: NSColor(hex: "#e8a06a")),
             Tint(background: NSColor(hex: "#2c3322"), foreground: NSColor(hex: "#b9cf94")),
@@ -222,6 +232,8 @@ struct ThemePalette {
         accentSelectionBackground: NSColor(hex: "#e2e8f1"),
         danger: NSColor(hex: "#c62f3b"),
         iconHoverBackground: NSColor.black.withAlphaComponent(0.06),
+        codeBackground: NSColor(hex: "#eceff4"),
+        codeText: NSColor(hex: "#2f4462"),
         categoryTints: [
             Tint(background: NSColor(hex: "#e5edfa"), foreground: NSColor(hex: "#2f4f80")),
             Tint(background: NSColor(hex: "#e3f4f1"), foreground: NSColor(hex: "#1f5d55")),
@@ -249,6 +261,8 @@ struct ThemePalette {
         accentSelectionBackground: NSColor(hex: "#262e3d"),
         danger: NSColor(hex: "#ff6b6b"),
         iconHoverBackground: NSColor.white.withAlphaComponent(0.10),
+        codeBackground: NSColor(hex: "#1e2533"),
+        codeText: NSColor(hex: "#a9d6cf"),
         categoryTints: [
             Tint(background: NSColor(hex: "#1e2c42"), foreground: NSColor(hex: "#8fb4ec")),
             Tint(background: NSColor(hex: "#1c3432"), foreground: NSColor(hex: "#86d1c6")),

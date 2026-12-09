@@ -138,4 +138,68 @@ class NoteMetadataTest {
         meta.forgetFolder(File(root, "Gone"))
         assertEquals(MetadataFile.EMPTY.encode(), meta.file.readText())
     }
+    // MARK: Category colors
+
+    /** Exactly what the desktop writes for an archived, colored folder (see Swift `NoteMetadataTests`). */
+    private val coloredFixture = """{
+  "folders" : {
+    "Old Stuff" : {
+      "archived" : true,
+      "color" : "teal"
+    },
+    "Work" : {
+      "color" : "chartreuse"
+    }
+  },
+  "notes" : {
+
+  },
+  "version" : 1
+}"""
+
+    @Test fun colorRoundTripsByteIdenticalIncludingUnknownNames() {
+        val decoded = MetadataFile.decode(coloredFixture)
+        assertEquals(FolderEntry(archived = true, color = "teal"), decoded.folders["Old Stuff"])
+        assertEquals(setOf("Old Stuff"), decoded.archivedFolders)
+        assertEquals(coloredFixture, decoded.encode())
+        assertNull(CategoryColor.fromRaw("chartreuse"))
+    }
+
+    @Test fun setAndClearColor() {
+        val work = File(root, "Work")
+        assertNull(meta.color(work))
+        meta.setColor(CategoryColor.TEAL, work)
+        assertEquals(CategoryColor.TEAL, meta.color(work))
+        meta.setColor(null, work)
+        assertNull(meta.color(work))
+        assertEquals(MetadataFile.EMPTY.encode(), meta.file.readText())
+    }
+
+    @Test fun unknownColorReadsAsNull() {
+        meta.file.parentFile.mkdirs()
+        meta.file.writeText(coloredFixture)
+        assertNull(meta.color(File(root, "Work")))
+        assertEquals(CategoryColor.TEAL, meta.color(File(root, "Old Stuff")))
+        assertTrue(meta.isArchived(File(root, "Old Stuff")))
+        assertFalse(meta.isArchived(File(root, "Work")))
+    }
+
+    @Test fun colorAndArchiveAreIndependent() {
+        val f = File(root, "Cat")
+        meta.setColor(CategoryColor.PURPLE, f)
+        meta.setArchived(true, f)
+        meta.setArchived(false, f)
+        assertEquals(CategoryColor.PURPLE, meta.color(f))
+        assertFalse(meta.isArchived(f))
+    }
+
+    @Test fun moveFolderCarriesColorAndForgetFolderDropsIt() {
+        meta.setColor(CategoryColor.RED, File(root, "Old"))
+        meta.moveFolder(File(root, "Old"), File(root, "New"))
+        assertEquals(CategoryColor.RED, meta.color(File(root, "New")))
+        assertNull(meta.color(File(root, "Old")))
+        meta.forgetFolder(File(root, "New"))
+        assertNull(meta.color(File(root, "New")))
+        assertEquals(MetadataFile.EMPTY.encode(), meta.file.readText())
+    }
 }

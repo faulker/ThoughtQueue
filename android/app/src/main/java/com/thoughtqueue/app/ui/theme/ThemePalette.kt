@@ -44,6 +44,10 @@ data class ThemePalette(
     val accentSelectionBackground: Color,
     val danger: Color,
     val iconHoverBackground: Color,
+    /** Background behind fenced code blocks and inline code. */
+    val codeBackground: Color,
+    /** Text color for code. */
+    val codeText: Color,
     val categoryTints: List<Tint>,
 ) {
     /** Copy with the color token named [key] replaced; false-y keys are rejected by the caller. */
@@ -64,6 +68,8 @@ data class ThemePalette(
         "accentSelectionBackground" -> copy(accentSelectionBackground = c)
         "danger" -> copy(danger = c)
         "iconHoverBackground" -> copy(iconHoverBackground = c)
+        "codeBackground" -> copy(codeBackground = c)
+        "codeText" -> copy(codeText = c)
         else -> throw ThemeDecodeException("unknown color \"$key\"")
     }
 
@@ -73,7 +79,7 @@ data class ThemePalette(
             "surface", "fieldBackground", "fieldBorder", "hoverRow", "divider", "textPrimary",
             "textSecondary", "iconStroke", "accent", "accentBorder", "accentText",
             "accentSoftBackground", "accentSoftBorder", "accentSelectionBackground", "danger",
-            "iconHoverBackground",
+            "iconHoverBackground", "codeBackground", "codeText",
         )
 
         /** Strict `#RRGGBB` / `#RRGGBBAA` parser (the last pair is alpha). Null on anything else. */
@@ -167,6 +173,8 @@ data class ThemePalette(
             accentSelectionBackground = hex("#ebddc5"),
             danger = hex("#c0301b"),
             iconHoverBackground = black(0.06f),
+            codeBackground = hex("#f0e7d8"),
+            codeText = hex("#5a4636"),
             categoryTints = listOf(
                 Tint(hex("#fff2eb"), hex("#8c491a")),
                 Tint(hex("#f0fae1"), hex("#3d472b")),
@@ -194,6 +202,8 @@ data class ThemePalette(
             accentSelectionBackground = hex("#332f27"),
             danger = hex("#ff6b52"),
             iconHoverBackground = white(0.10f),
+            codeBackground = hex("#2b2721"),
+            codeText = hex("#e2c9a6"),
             categoryTints = listOf(
                 Tint(hex("#3a2a1f"), hex("#e8a06a")),
                 Tint(hex("#2c3322"), hex("#b9cf94")),
@@ -221,6 +231,8 @@ data class ThemePalette(
             accentSelectionBackground = hex("#e2e8f1"),
             danger = hex("#c62f3b"),
             iconHoverBackground = black(0.06f),
+            codeBackground = hex("#eceff4"),
+            codeText = hex("#2f4462"),
             categoryTints = listOf(
                 Tint(hex("#e5edfa"), hex("#2f4f80")),
                 Tint(hex("#e3f4f1"), hex("#1f5d55")),
@@ -248,6 +260,8 @@ data class ThemePalette(
             accentSelectionBackground = hex("#262e3d"),
             danger = hex("#ff6b6b"),
             iconHoverBackground = white(0.10f),
+            codeBackground = hex("#1e2533"),
+            codeText = hex("#a9d6cf"),
             categoryTints = listOf(
                 Tint(hex("#1e2c42"), hex("#8fb4ec")),
                 Tint(hex("#1c3432"), hex("#86d1c6")),

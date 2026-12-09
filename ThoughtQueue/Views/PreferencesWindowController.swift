@@ -25,6 +25,7 @@ final class PreferencesWindowController: NSWindowController, NSTableViewDataSour
     private let clickBehaviorPopup = NSPopUpButton()
     private let noteEditModePopup = NSPopUpButton()
     private let cmdQPopup = NSPopUpButton()
+    private let popoverSortPopup = NSPopUpButton()
     private let confirmQuitCheckbox = NSButton(checkboxWithTitle: "Ask before quitting", target: nil, action: nil)
     private let editorFontLabel = NSTextField(labelWithString: "")
     private let uiFontPopup = NSPopUpButton()
@@ -264,6 +265,14 @@ final class PreferencesWindowController: NSWindowController, NSTableViewDataSour
         noteEditModePopup.action = #selector(noteEditModeChanged)
         selectNoteEditMode()
         notes.addArrangedSubview(noteEditModePopup)
+
+        // Menu bar popover list order
+        notes.addArrangedSubview(sectionLabel("Menu bar list"))
+        popoverSortPopup.addItems(withTitles: Self.popoverSortChoices.map(\.title))
+        popoverSortPopup.target = self
+        popoverSortPopup.action = #selector(popoverSortChanged)
+        notes.addArrangedSubview(row([fixedLabel("Sort notes by", 100), popoverSortPopup]))
+        refreshPopoverSortControl()
 
         // Note editor font
         notes.addArrangedSubview(sectionLabel("Note editor font"))
@@ -790,6 +799,23 @@ final class PreferencesWindowController: NSWindowController, NSTableViewDataSour
         guard Self.cmdQChoices.indices.contains(index) else { return }
         PreferencesManager.shared.cmdQAction = Self.cmdQChoices[index].action
         refreshCmdQControls()
+    }
+
+    /// Popover sort choices in popup order.
+    static let popoverSortChoices: [(sort: PopoverSort, title: String)] = [
+        (.lastEdited, "Last edited"), (.category, "Category"),
+    ]
+
+    /// Show the stored popover sort.
+    private func refreshPopoverSortControl() {
+        let current = PreferencesManager.shared.popoverSort
+        popoverSortPopup.selectItem(at: Self.popoverSortChoices.firstIndex { $0.sort == current } ?? 0)
+    }
+
+    @objc private func popoverSortChanged() {
+        let index = popoverSortPopup.indexOfSelectedItem
+        guard Self.popoverSortChoices.indices.contains(index) else { return }
+        PreferencesManager.shared.popoverSort = Self.popoverSortChoices[index].sort
     }
 
     @objc private func confirmQuitToggled(_ sender: NSButton) {

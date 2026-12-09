@@ -178,6 +178,29 @@ extension TaskList {
         body.components(separatedBy: "\n").map(row(from:))
     }
 
+    /// The contiguous run of task rows that contains `line` (indented children are tasks too,
+    /// so they stay in the run). Nil when `line` is out of bounds or not a task row.
+    static func taskBlock(in rows: [Row], around line: Int) -> Range<Int>? {
+        guard rows.indices.contains(line), rows[line].isTask else { return nil }
+        var start = line
+        while start > 0, rows[start - 1].isTask { start -= 1 }
+        var end = line + 1
+        while end < rows.count, rows[end].isTask { end += 1 }
+        return start..<end
+    }
+
+    /// Rows with `block` removed. One blank row is dropped when the removal would leave two
+    /// blanks in a row, or a blank at the very top.
+    static func removing(block: Range<Int>, from rows: [Row]) -> [Row] {
+        var result = rows
+        result.removeSubrange(block)
+        let at = block.lowerBound
+        if at < result.count, result[at].isBlank, at == 0 || result[at - 1].isBlank {
+            result.remove(at: at)
+        }
+        return result
+    }
+
     /// Reassemble rows into a body. A trailing newline round-trips as a final blank row.
     static func body(from rows: [Row]) -> String {
         rows.map(line(from:)).joined(separator: "\n")

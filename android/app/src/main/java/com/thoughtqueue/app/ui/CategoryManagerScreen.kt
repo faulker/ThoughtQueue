@@ -37,11 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.thoughtqueue.app.TqApp
+import com.thoughtqueue.app.store.CategoryColor
 import com.thoughtqueue.app.ui.theme.LocalPalette
 import kotlinx.coroutines.delay
 
 /** A category with its archive flag and note count, for the manager list. */
-private data class CategoryInfo(val name: String, val archived: Boolean, val count: Int)
+private data class CategoryInfo(val name: String, val archived: Boolean, val count: Int, val color: CategoryColor?)
 
 /**
  * Category manager: add, rename, archive or unarchive, and delete categories. Deleting moves the
@@ -54,7 +55,7 @@ fun CategoryManagerScreen(app: TqApp, onBack: () -> Unit) {
     val store = app.store
     val context = LocalContext.current
     val categories = storeQuery(store, emptyList()) {
-        categories().map { CategoryInfo(it, isArchived(it), notes(it).size) }
+        categories().map { CategoryInfo(it, isArchived(it), notes(it).size, categoryColor(it)) }
     }
     var newName by remember { mutableStateOf("") }
 
@@ -114,7 +115,7 @@ private fun CategoryRow(info: CategoryInfo, app: TqApp, report: (Boolean, String
             TextButton(onClick = { renaming = false; draft = info.name }) { Text("Cancel") }
         } else {
             Column(Modifier.weight(1f)) {
-                Text(info.name, style = MaterialTheme.typography.titleMedium)
+                Text(info.name, style = MaterialTheme.typography.titleMedium, color = categoryTextColor(info.name, info.color))
                 Text(
                     "${info.count} notes" + if (info.archived) ", archived" else "",
                     style = MaterialTheme.typography.labelMedium, color = palette.textSecondary,

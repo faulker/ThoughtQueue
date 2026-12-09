@@ -16,7 +16,7 @@ The Android app (`android/app/src/main/java/com/thoughtqueue/app/sync/`) impleme
 
 ## What is synced
 
-Every non-hidden `.md` file at any depth (categories are subfolders), plus two sidecars: `.thoughtqueue/metadata.json` (doc types, archive flags) and `.thoughtqueue/settings.plist`. Everything else under hidden folders is never uploaded, and a remote key with a hidden, empty, `.` or `..` component is rejected (`SyncEngine.isSyncedKey`).
+Every non-hidden `.md` file at any depth (categories are subfolders), plus two sidecars: `.thoughtqueue/metadata.json` (doc types, folder archive flags and colors) and `.thoughtqueue/settings.plist`. Everything else under hidden folders is never uploaded, and a remote key with a hidden, empty, `.` or `..` component is rejected (`SyncEngine.isSyncedKey`).
 
 ## Base state
 

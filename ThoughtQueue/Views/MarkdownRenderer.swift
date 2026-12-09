@@ -53,8 +53,34 @@ enum MarkdownRenderer {
         let result = NSMutableAttributedString()
         let lines = markdown.components(separatedBy: "\n")
 
+        // The open fenced code block, if any: its opening marker (``` or ~~~) and the one text
+        // block every paragraph of it shares, so the whole block draws as a single shaded box.
+        var fence: (marker: String, block: NSTextTableBlock)?
+
         var index = 0
         while index < lines.count {
+            // Fenced code: every line, fences included, is one paragraph so source line N is
+            // still rendered paragraph N (task click mapping relies on that). Content is literal.
+            if let open = fence {
+                let closes = isClosingFence(lines[index], marker: open.marker)
+                let text = closes ? "" : lines[index]
+                let isLast = index == lines.count - 1
+                result.append(renderCodeLine(text, isFence: closes, block: open.block,
+                                             baseFont: baseFont, newline: !isLast))
+                if closes { fence = nil }
+                index += 1
+                continue
+            }
+            if let marker = openingFenceMarker(lines[index]) {
+                let block = codeBlock()
+                fence = (marker, block)
+                let isLast = index == lines.count - 1
+                result.append(renderCodeLine("", isFence: true, block: block,
+                                             baseFont: baseFont, newline: !isLast))
+                index += 1
+                continue
+            }
+
             // GFM tables span multiple lines (header, delimiter, data rows). Detect and render
             // the whole block as a real NSTextTable before falling back to line-at-a-time.
             if let table = parseTableBlock(lines, at: index) {
@@ -157,6 +183,61 @@ enum MarkdownRenderer {
         return inline(line, baseFont: baseFont)
     }
 
+    // MARK: - Fenced code (internal for testing)
+
+    /// The fence marker (```` ``` ```` or `~~~`) if `line` opens a fenced code block, else nil.
+    /// An info string after the marker (```` ```swift ````) is allowed and ignored.
+    static func openingFenceMarker(_ line: String) -> String? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") { return "```" }
+        if trimmed.hasPrefix("~~~") { return "~~~" }
+        return nil
+    }
+
+    /// Whether `line` closes a block opened with `marker`: only the same fence character
+    /// (three or more of it) and whitespace, so ```` ```python ```` inside a block stays content.
+    static func isClosingFence(_ line: String, marker: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let fenceChar = marker.first, trimmed.hasPrefix(marker) else { return false }
+        return trimmed.allSatisfy { $0 == fenceChar }
+    }
+
+    /// One full-width, single-cell text block shared by every paragraph of a code block, so
+    /// TextKit 1 draws them as one shaded, padded box.
+    private static func codeBlock() -> NSTextTableBlock {
+        let table = NSTextTable()
+        table.numberOfColumns = 1
+        table.setContentWidth(100, type: .percentageValueType)
+        let block = NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1,
+                                     startingColumn: 0, columnSpan: 1)
+        block.backgroundColor = Theme.codeBackground
+        block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
+        block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .minY)
+        block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .maxY)
+        block.setWidth(4, type: .absoluteValueType, for: .margin, edge: .minY)
+        block.setWidth(4, type: .absoluteValueType, for: .margin, edge: .maxY)
+        return block
+    }
+
+    /// Render one source line of a fenced block as literal monospaced text in `block`. Fence
+    /// lines render empty in a tiny font: they hide the backticks but still occupy a paragraph.
+    /// The trailing newline belongs to the paragraph, so it carries the same block style.
+    private static func renderCodeLine(_ text: String, isFence: Bool, block: NSTextTableBlock,
+                                       baseFont: NSFont, newline: Bool) -> NSAttributedString {
+        let font = isFence
+            ? NSFont.monospacedSystemFont(ofSize: max(baseFont.pointSize * 0.35, 3), weight: .regular)
+            : NSFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.textBlocks = [block]
+        let run = NSMutableAttributedString(string: newline ? text + "\n" : text, attributes: [
+            .font: font,
+            .foregroundColor: Theme.codeText,
+            .paragraphStyle: paragraph,
+        ])
+        return run
+    }
+
     // MARK: - Font helpers
 
     private static func sized(_ font: NSFont, _ size: CGFloat) -> NSFont {
@@ -197,6 +278,18 @@ enum MarkdownRenderer {
                 m.addAttribute(.font, value: font, range: range)
             }
             m.addAttribute(.foregroundColor, value: NSColor.labelColor, range: full)
+            // Inline `code` spans: monospaced on a shaded background, applied last so neither
+            // the trait remap nor the label color above wins.
+            let codeFont = NSFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular)
+            m.enumerateAttribute(.inlinePresentationIntent, in: full) { value, range, _ in
+                guard let raw = (value as? NSNumber)?.uintValue,
+                      InlinePresentationIntent(rawValue: raw).contains(.code) else { return }
+                m.addAttributes([
+                    .font: codeFont,
+                    .foregroundColor: Theme.codeText,
+                    .backgroundColor: Theme.codeBackground,
+                ], range: range)
+            }
             return m
         }
         return NSMutableAttributedString(string: text, attributes: base)

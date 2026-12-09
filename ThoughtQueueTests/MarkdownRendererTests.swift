@@ -234,4 +234,91 @@ final class MarkdownRendererTests: XCTestCase {
             XCTAssertEqual(cell.checked, checked)
         }
     }
+
+    // MARK: - Code
+
+    /// Whether every character in `range` uses a monospaced font.
+    private func isMonospaced(_ attributed: NSAttributedString, _ range: NSRange) -> Bool {
+        var mono = true
+        attributed.enumerateAttribute(.font, in: range) { value, _, _ in
+            guard let font = value as? NSFont,
+                  font.fontDescriptor.symbolicTraits.contains(.monoSpace) else { mono = false; return }
+        }
+        return mono
+    }
+
+    func testFencedBlockIsLiteralMonospacedAndHidesFences() throws {
+        let rendered = MarkdownRenderer.render("before\n```swift\n# x\n- [ ] y\n```\nafter")
+        let string = rendered.string as NSString
+        XCTAssertFalse(string.contains("`"), "fence markers should not be shown")
+
+        let heading = string.range(of: "# x")
+        XCTAssertNotEqual(heading.location, NSNotFound, "markdown inside a fence must stay literal")
+        XCTAssertTrue(isMonospaced(rendered, heading))
+        XCTAssertNotEqual(string.range(of: "- [ ] y").location, NSNotFound)
+        XCTAssertTrue(taskSourceLines(rendered).isEmpty, "a task inside a fence is not a task")
+
+        let style = try XCTUnwrap(rendered.attribute(.paragraphStyle, at: heading.location,
+                                                     effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(style.textBlocks.count, 1)
+        let after = string.range(of: "after")
+        XCTAssertFalse(isMonospaced(rendered, after))
+        // One rendered paragraph per source line keeps line mapping intact.
+        XCTAssertEqual(rendered.string.components(separatedBy: "\n").count, 6)
+    }
+
+    func testFencedBlockSharesOneTextBlock() throws {
+        let rendered = MarkdownRenderer.render("```\na\nb\n```")
+        let string = rendered.string as NSString
+        let a = try XCTUnwrap(rendered.attribute(.paragraphStyle, at: string.range(of: "a").location,
+                                                 effectiveRange: nil) as? NSParagraphStyle)
+        let b = try XCTUnwrap(rendered.attribute(.paragraphStyle, at: string.range(of: "b").location,
+                                                 effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertTrue(a.textBlocks.first === b.textBlocks.first)
+    }
+
+    func testTaskAfterFencedBlockKeepsItsSourceLine() {
+        let rendered = MarkdownRenderer.render("```\ncode\n```\n- [ ] task")
+        XCTAssertEqual(taskSourceLines(rendered).map(\.line), [3])
+    }
+
+    func testUnclosedFenceRunsToEndOfDocument() {
+        let rendered = MarkdownRenderer.render("```\n# a\n\n- b")
+        let string = rendered.string as NSString
+        XCTAssertTrue(isMonospaced(rendered, string.range(of: "# a")))
+        XCTAssertTrue(isMonospaced(rendered, string.range(of: "- b")))
+    }
+
+    func testTildeFenceIsNotClosedByBackticks() {
+        let rendered = MarkdownRenderer.render("~~~\n```\n# a\n~~~\n# b")
+        let string = rendered.string as NSString
+        XCTAssertTrue(isMonospaced(rendered, string.range(of: "# a")))
+        XCTAssertNotEqual(string.range(of: "```").location, NSNotFound)
+        XCTAssertEqual(string.range(of: "# b").location, NSNotFound, "heading after the fence renders")
+    }
+
+    func testInlineCodeIsMonospacedWithBackground() {
+        let rendered = MarkdownRenderer.render("run `make test` now")
+        let string = rendered.string as NSString
+        let code = string.range(of: "make test")
+        XCTAssertNotEqual(code.location, NSNotFound)
+        XCTAssertTrue(isMonospaced(rendered, code))
+        XCTAssertEqual(rendered.attribute(.backgroundColor, at: code.location, effectiveRange: nil) as? NSColor,
+                       Theme.codeBackground)
+        XCTAssertEqual(rendered.attribute(.foregroundColor, at: code.location, effectiveRange: nil) as? NSColor,
+                       Theme.codeText)
+        XCTAssertFalse(isMonospaced(rendered, string.range(of: "now")))
+        XCTAssertNil(rendered.attribute(.backgroundColor, at: string.range(of: "now").location,
+                                        effectiveRange: nil))
+    }
+
+    func testCodeCharactersCarryFontAndColor() {
+        let rendered = MarkdownRenderer.render("```\nx\n\n```\na `b` c\n```")
+        let full = NSRange(location: 0, length: rendered.length)
+        var missing: [NSRange] = []
+        rendered.enumerateAttributes(in: full) { attrs, range, _ in
+            if attrs[.font] == nil || attrs[.foregroundColor] == nil { missing.append(range) }
+        }
+        XCTAssertTrue(missing.isEmpty, "runs missing font or color: \(missing)")
+    }
 }

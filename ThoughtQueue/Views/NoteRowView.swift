@@ -54,7 +54,7 @@ final class NoteRowView: NSView {
 
         let catLabel = NSTextField(labelWithString: note.categoryDisplay)
         catLabel.font = Theme.body(10, weight: .semibold)
-        catLabel.textColor = Theme.accentBorder
+        catLabel.textColor = note.category.map { Theme.categoryColor(for: $0) } ?? Theme.accentBorder
         catLabel.lineBreakMode = .byTruncatingTail
         catLabel.translatesAutoresizingMaskIntoConstraints = false
 

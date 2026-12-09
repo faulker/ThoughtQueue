@@ -49,6 +49,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thoughtqueue.app.TqApp
+import com.thoughtqueue.app.store.CategoryColor
 import com.thoughtqueue.app.store.FuzzySearch
 import com.thoughtqueue.app.store.Note
 import com.thoughtqueue.app.store.NoteDocType
@@ -90,6 +91,7 @@ fun NotesListScreen(
     val notes = storeQuery(store, emptyList()) { visibleNotes() }
     val groups = storeQuery(store, emptyList()) { visibleGroups() }
     val categories = storeQuery(store, emptyList()) { categories() }
+    val colors = storeQuery(store, emptyMap()) { categoryColors() }
     var query by remember { mutableStateOf("") }
     val shown = FuzzySearch.rank(notes, query)
     val shownGroups = groups
@@ -145,7 +147,7 @@ fun NotesListScreen(
             LazyColumn(Modifier.fillMaxSize()) {
                 if (mode == ListMode.RECENT) {
                     items(shown, key = { it.file.path }) { note ->
-                        NoteRow(app, note, categories, showCategory = true, onOpen = { open(note) })
+                        NoteRow(app, note, categories, showCategory = true, color = colors[note.category], onOpen = { open(note) })
                     }
                 } else {
                     for ((category, members) in shownGroups) {
@@ -153,12 +155,12 @@ fun NotesListScreen(
                             Text(
                                 category ?: Note.UNCATEGORIZED,
                                 style = MaterialTheme.typography.titleSmall,
-                                color = palette.accentBorder,
+                                color = if (category == null) palette.accentBorder else categoryTextColor(category, colors[category]),
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
                             )
                         }
                         items(members, key = { it.file.path }) { note ->
-                            NoteRow(app, note, categories, showCategory = false, onOpen = { open(note) })
+                            NoteRow(app, note, categories, showCategory = false, color = null, onOpen = { open(note) })
                         }
                     }
                 }
@@ -175,7 +177,9 @@ fun NotesListScreen(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NoteRow(app: TqApp, note: Note, categories: List<String>, showCategory: Boolean, onOpen: () -> Unit) {
+private fun NoteRow(
+    app: TqApp, note: Note, categories: List<String>, showCategory: Boolean, color: CategoryColor?, onOpen: () -> Unit,
+) {
     val store = app.store
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -201,7 +205,7 @@ private fun NoteRow(app: TqApp, note: Note, categories: List<String>, showCatego
             Text(note.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (showCategory) {
                 Spacer(Modifier.padding(top = 2.dp))
-                CategoryPill(note.categoryDisplay, tintIndex(note.category))
+                CategoryPill(note.categoryDisplay, tintIndex(note.category), color = color)
             }
             DropdownMenu(expanded = moveMenuOpen, onDismissRequest = { moveMenuOpen = false }) {
                 Text(

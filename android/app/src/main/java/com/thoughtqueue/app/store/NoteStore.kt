@@ -101,6 +101,26 @@ class NoteStore(root: File) {
         return true
     }
 
+    /** The preset color chosen for [category], or null for automatic. Uncategorized has none. */
+    fun categoryColor(category: String?): CategoryColor? {
+        if (category == null) return null
+        val safe = sanitizeCategory(category) ?: return null
+        return metadata.color(File(root, safe))
+    }
+
+    /** Every category that has a preset color, read once for a whole list. */
+    fun categoryColors(): Map<String, CategoryColor> =
+        categories().mapNotNull { c -> categoryColor(c)?.let { c to it } }.toMap()
+
+    /** Record (or, with null, clear) a category's preset color. Returns false for a bad name. */
+    fun setCategoryColor(color: CategoryColor?, category: String): Boolean {
+        val safe = sanitizeCategory(category) ?: return false
+        if (categoryColor(category) == color) return true
+        metadata.setColor(color, File(root, safe))
+        postChange()
+        return true
+    }
+
     /** Recursively collect notes, skipping hidden files and folders. */
     private fun collectNotes(dir: File, result: MutableList<Note>) {
         val entries = dir.listFiles() ?: return

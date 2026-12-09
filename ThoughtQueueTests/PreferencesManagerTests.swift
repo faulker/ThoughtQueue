@@ -209,4 +209,27 @@ final class PreferencesManagerTests: XCTestCase {
             XCTAssertFalse(PreferencesManager.syncableKeys.contains(key), key)
         }
     }
+
+    // MARK: - Popover sort
+
+    func testPopoverSortDefaultsToLastEditedAndRoundTrips() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: "popoverSort")
+        defer {
+            if let saved { defaults.set(saved, forKey: "popoverSort") } else { defaults.removeObject(forKey: "popoverSort") }
+        }
+        defaults.removeObject(forKey: "popoverSort")
+        XCTAssertEqual(PreferencesManager.shared.popoverSort, .lastEdited)
+
+        PreferencesManager.shared.popoverSort = .category
+        XCTAssertEqual(PreferencesManager.shared.popoverSort, .category)
+        XCTAssertEqual(defaults.string(forKey: "popoverSort"), "category")
+
+        defaults.set("bogus", forKey: "popoverSort")
+        XCTAssertEqual(PreferencesManager.shared.popoverSort, .lastEdited)
+    }
+
+    func testPopoverSortIsSyncable() {
+        XCTAssertTrue(PreferencesManager.syncableKeys.contains("popoverSort"))
+    }
 }

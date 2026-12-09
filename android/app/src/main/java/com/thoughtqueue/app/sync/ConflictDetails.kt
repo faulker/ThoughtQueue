@@ -47,7 +47,7 @@ data class ConflictDetails(
 
         /** A note's title, or a plain name for a sidecar file. */
         fun title(key: String): String = when (key) {
-            SyncEngine.METADATA_KEY -> "Note types and archived folders"
+            SyncEngine.METADATA_KEY -> "Note types and folder settings"
             SyncEngine.SETTINGS_KEY -> "App settings"
             else -> key.substringAfterLast('/').substringBeforeLast('.')
         }

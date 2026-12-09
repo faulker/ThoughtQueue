@@ -15,8 +15,8 @@ enum NoteDocType: String, Codable {
 ///
 /// Notes stay plain markdown files: nothing here touches a note's bytes. This is one sidecar,
 /// `.thoughtqueue/metadata.json`, in the same hidden folder as the settings mirror, recording
-/// facts that cannot be read off content. Today that is two facts: a note's `NoteDocType`, and
-/// whether a category folder is archived (its notes stay on disk but drop out of the popover).
+/// facts that cannot be read off content: a note's `NoteDocType`, and per category folder whether
+/// it is archived (its notes stay on disk but drop out of the popover) and its chosen color.
 ///
 /// Content is never consulted. A note with no recorded type is a markdown document, full stop:
 /// two notes that both read as nothing but `- [ ]` lines can be one person's checklist and
@@ -41,6 +41,9 @@ final class NoteMetadataStore {
     struct FolderEntry: Codable, Equatable {
         /// When true, notes in this folder are hidden from the menu-bar popover.
         var archived: Bool?
+        /// A `CategoryColor` raw value. Kept as a string so a name this build does not know
+        /// (written by a newer version) survives a rewrite instead of breaking the whole file.
+        var color: String?
     }
 
     /// The on-disk shape of `.thoughtqueue/metadata.json`.
@@ -156,6 +159,15 @@ final class NoteMetadataStore {
         return load_locked().folders[key]?.archived == true
     }
 
+    /// The color recorded for `folder`, or nil when none is recorded or the name is unknown.
+    func color(folder: URL) -> CategoryColor? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let root, let key = Self.key(for: folder, root: root),
+              let raw = load_locked().folders[key]?.color else { return nil }
+        return CategoryColor(rawValue: raw)
+    }
+
     // MARK: - Writes
 
     /// Record (or, with nil, clear) the type for a note URL.
@@ -191,6 +203,22 @@ final class NoteMetadataStore {
         }
     }
 
+    /// Record (or, with nil, clear) a category folder's color.
+    func setColor(_ color: CategoryColor?, folder: URL) {
+        mutate { root, file in
+            guard let key = Self.key(for: folder, root: root) else { return false }
+            var entry = file.folders[key] ?? FolderEntry()
+            guard entry.color != color?.rawValue else { return false }
+            entry.color = color?.rawValue
+            if entry == FolderEntry() {
+                file.folders.removeValue(forKey: key)
+            } else {
+                file.folders[key] = entry
+            }
+            return true
+        }
+    }
+
     /// Carry a note's entry across a rename or a move to another category.
     func move(from oldURL: URL, to newURL: URL) {
         mutate { root, file in
@@ -212,7 +240,7 @@ final class NoteMetadataStore {
     }
 
     /// Re-key every entry under `oldFolder` to sit under `newFolder`, for a category rename.
-    /// Also remaps the folder's own archive flag so a rename cannot un-archive it.
+    /// Also remaps the folder's own entry so a rename keeps its archive flag and color.
     func moveFolder(from oldFolder: URL, to newFolder: URL) {
         mutate { root, file in
             guard let oldPrefix = Self.key(for: oldFolder, root: root),
@@ -233,7 +261,7 @@ final class NoteMetadataStore {
     }
 
     /// Forget everything under a folder, for a category delete whose notes did not survive.
-    /// Also drops the folder's own archive flag so an empty archived folder leaves no ghost.
+    /// Also drops the folder's own entry (archive flag, color) so a reused name starts clean.
     func forgetFolder(_ folder: URL) {
         mutate { root, file in
             guard let prefix = Self.key(for: folder, root: root) else { return false }

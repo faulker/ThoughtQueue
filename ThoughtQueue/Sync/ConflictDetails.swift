@@ -30,7 +30,7 @@ struct ConflictDetails: Equatable {
     /// A note's title, or a plain name for a sidecar file.
     static func title(forKey key: String) -> String {
         switch key {
-        case SyncEngine.metadataKey: return "Note types and archived folders"
+        case SyncEngine.metadataKey: return "Note types and folder settings"
         case SyncEngine.settingsKey: return "App settings"
         default: return ((key as NSString).lastPathComponent as NSString).deletingPathExtension
         }
