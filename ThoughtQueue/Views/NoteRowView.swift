@@ -1,17 +1,24 @@
 import Cocoa
 
-/// A single note row used in the popover. Shows the title + category and offers quick
-/// actions: open-with, clone, copy note, copy path, and delete. Deleting confirms inline,
-/// inside the row itself, rather than throwing a modal dialog over the menu bar.
+/// A single note row used in the popover. Shows the title, optional category, last-updated
+/// time, and offers quick actions: open-with, clone, copy note, copy path, and delete.
+/// Deleting confirms inline, inside the row itself, rather than throwing a modal dialog
+/// over the menu bar.
 final class NoteRowView: NSView {
     /// How long the inline "Delete?" prompt stays up before it cancels itself.
     private static let confirmTimeout: TimeInterval = 5
 
     private let note: Note
     private let onAction: () -> Void
+    /// When false, the category caption is omitted (the grouped popover already has a header).
+    let showsCategory: Bool
     private var actionsStack: NSStackView!
     private var confirmStack: NSStackView!
     private var pendingCancel: DispatchWorkItem?
+    /// Category caption under the title. Nil when `showsCategory` is false. Read by tests.
+    private(set) var categoryLabel: NSTextField?
+    /// Relative last-updated caption. Read by tests.
+    private(set) var updatedLabel: NSTextField!
 
     /// True while the row is showing its inline delete confirmation.
     private(set) var isConfirmingDelete = false {
@@ -33,9 +40,10 @@ final class NoteRowView: NSView {
         }
     }
 
-    init(note: Note, compact: Bool, onAction: @escaping () -> Void) {
+    init(note: Note, compact: Bool, showCategory: Bool = true, onAction: @escaping () -> Void) {
         self.note = note
         self.onAction = onAction
+        self.showsCategory = showCategory
         super.init(frame: .zero)
         setup()
     }
@@ -52,11 +60,23 @@ final class NoteRowView: NSView {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let catLabel = NSTextField(labelWithString: note.categoryDisplay)
-        catLabel.font = Theme.body(10, weight: .semibold)
-        catLabel.textColor = note.category.map { Theme.categoryColor(for: $0) } ?? Theme.accentBorder
-        catLabel.lineBreakMode = .byTruncatingTail
-        catLabel.translatesAutoresizingMaskIntoConstraints = false
+        var catLabel: NSTextField?
+        if showsCategory {
+            let label = NSTextField(labelWithString: note.categoryDisplay)
+            label.font = Theme.body(10, weight: .semibold)
+            label.textColor = note.category.map { Theme.categoryColor(for: $0) } ?? Theme.accentBorder
+            label.lineBreakMode = .byTruncatingTail
+            label.translatesAutoresizingMaskIntoConstraints = false
+            catLabel = label
+            categoryLabel = label
+        }
+
+        let updated = NSTextField(labelWithString: RelativeTime.string(from: note.modifiedAt))
+        updated.font = Theme.body(10)
+        updated.textColor = Theme.textSecondary
+        updated.lineBreakMode = .byTruncatingTail
+        updated.translatesAutoresizingMaskIntoConstraints = false
+        updatedLabel = updated
 
         let openBtn = makeIconButton("arrow.up.forward.app", tip: "Open with\u{2026}", action: #selector(openWith(_:)))
         let cloneBtn = makeIconButton("plus.square.on.square", tip: "Clone note", action: #selector(cloneNote))
@@ -90,25 +110,41 @@ final class NoteRowView: NSView {
         confirmStack = confirm
 
         addSubview(titleLabel)
-        addSubview(catLabel)
+        if let catLabel { addSubview(catLabel) }
+        addSubview(updated)
         addSubview(actions)
         addSubview(confirm)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             heightAnchor.constraint(equalToConstant: Theme.metric(44)),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
 
-            catLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            catLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            updated.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            updated.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
 
             actions.centerYAnchor.constraint(equalTo: centerYAnchor),
             actions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
 
             confirm.centerYAnchor.constraint(equalTo: centerYAnchor),
             confirm.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-        ])
+        ]
+        if let catLabel {
+            constraints.append(contentsOf: [
+                catLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+                catLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                updated.leadingAnchor.constraint(equalTo: catLabel.trailingAnchor, constant: 6),
+            ])
+        } else {
+            constraints.append(updated.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8))
+        }
+        NSLayoutConstraint.activate(constraints)
+    }
+
+    /// Recompute the relative last-updated caption from the note's modification date.
+    func refreshUpdatedLabel() {
+        updatedLabel.stringValue = RelativeTime.string(from: note.modifiedAt)
     }
 
     deinit { pendingCancel?.cancel() }

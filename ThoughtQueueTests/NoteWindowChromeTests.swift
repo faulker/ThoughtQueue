@@ -74,6 +74,18 @@ final class NoteWindowChromeTests: XCTestCase {
         XCTAssertGreaterThan(navigator.rowCount, before)
     }
 
+    func testNavigatorNoteRowShowsRelativeUpdatedTime() throws {
+        let note = try XCTUnwrap(NoteStore.shared.createNote(title: "Timed", body: "body", category: "Work"))
+        let navigator = NoteNavigatorViewController()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = navigator.view
+        navigator.view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(navigator.updatedText(forNoteTitled: note.title),
+                       RelativeTime.string(from: note.modifiedAt))
+    }
+
     func testPreferencesFloatsAbovePinnedNotesButBelowOverlayLevel() {
         XCTAssertGreaterThan(PreferencesWindowController.level.rawValue, NoteWindowController.pinnedLevel.rawValue)
         XCTAssertGreaterThan(NoteWindowController.pinnedLevel.rawValue, NSWindow.Level.normal.rawValue)

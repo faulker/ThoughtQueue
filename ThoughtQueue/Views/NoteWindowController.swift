@@ -364,6 +364,27 @@ extension NSWindow {
 /// whole, so a checklist behaves like a checkbox list rather than a markdown document that
 /// happens to show boxes. That interception happens before edit activation, so it wins even
 /// under the single-click-to-edit preference.
+/// Overlay copy control for a rendered code block or inline span. Holds the source text
+/// so a click can put it on the pasteboard without reading the rendered glyphs.
+final class CodeCopyButton: NSButton {
+    let payload: String
+
+    init(payload: String) {
+        self.payload = payload
+        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        bezelStyle = .inline
+        isBordered = false
+        contentTintColor = Theme.iconStroke
+        toolTip = "Copy code"
+        setButtonType(.momentaryChange)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 final class ModeSwitchingTextView: NSTextView {
     var onActivateEditing: (() -> Void)?
     /// When true, a single click (rather than a double-click) activates editing.
@@ -375,6 +396,13 @@ final class ModeSwitchingTextView: NSTextView {
     var togglesWholeTaskLine = false
 
     private var taskCursorArea: NSTrackingArea?
+    /// Overlay copy buttons for rendered code. Empty in raw edit mode.
+    private var codeCopyButtons: [CodeCopyButton] = []
+    /// Guards against re-entering `refreshCodeCopyButtons` from layout caused by adding subviews.
+    private var isRefreshingCopyButtons = false
+
+    /// Payloads of the copy buttons currently overlaid. Read by tests.
+    var codeCopyPayloads: [String] { codeCopyButtons.map(\.payload) }
 
     /// A rendered task line under the pointer.
     struct TaskHit {
@@ -811,6 +839,87 @@ final class ModeSwitchingTextView: NSTextView {
         }
         return NSRect(x: origin.x + x, y: origin.y + lineRect.minY, width: 1, height: lineRect.height)
     }
+
+    // MARK: - Code copy overlays
+
+    override func layout() {
+        super.layout()
+        refreshCodeCopyButtons()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        refreshCodeCopyButtons()
+    }
+
+    /// Place a copy button on each rendered fenced block and inline span. No-ops in edit
+    /// mode, where the raw markdown is showing and there is nothing rendered to copy from.
+    func refreshCodeCopyButtons() {
+        guard !isRefreshingCopyButtons else { return }
+        isRefreshingCopyButtons = true
+        defer { isRefreshingCopyButtons = false }
+
+        codeCopyButtons.forEach { $0.removeFromSuperview() }
+        codeCopyButtons.removeAll()
+        guard !isEditable,
+              let layoutManager,
+              let textContainer,
+              let textStorage, textStorage.length > 0 else { return }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let origin = textContainerOrigin
+        let targets = MarkdownRenderer.copyTargets(in: textStorage)
+        for target in targets {
+            let button = CodeCopyButton(payload: target.payload)
+            button.target = self
+            button.action = #selector(copyCode(_:))
+            guard let frame = copyButtonFrame(for: target, buttonSize: button.frame.size,
+                                              layoutManager: layoutManager,
+                                              textContainer: textContainer,
+                                              origin: origin) else { continue }
+            button.frame = frame
+            addSubview(button)
+            codeCopyButtons.append(button)
+        }
+    }
+
+    /// View-space frame for one copy button, or nil when the target has no laid-out glyphs.
+    private func copyButtonFrame(for target: MarkdownRenderer.CodeCopyTarget,
+                                 buttonSize: NSSize,
+                                 layoutManager: NSLayoutManager,
+                                 textContainer: NSTextContainer,
+                                 origin: NSPoint) -> NSRect? {
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: target.range,
+                                                  actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return nil }
+
+        switch target.kind {
+        case .fenced:
+            var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            rect.origin.x += origin.x
+            rect.origin.y += origin.y
+            // The shaded box is full container width, so pin to that trailing edge.
+            let x = origin.x + textContainer.size.width - buttonSize.width - 4
+            let y = rect.minY + 2
+            return NSRect(x: x, y: y, width: buttonSize.width, height: buttonSize.height)
+        case .inline:
+            let last = NSRange(location: NSMaxRange(glyphRange) - 1, length: 1)
+            var rect = layoutManager.boundingRect(forGlyphRange: last, in: textContainer)
+            rect.origin.x += origin.x
+            rect.origin.y += origin.y
+            let y = rect.midY - buttonSize.height / 2
+            return NSRect(x: rect.maxX + 2, y: y, width: buttonSize.width, height: buttonSize.height)
+        }
+    }
+
+    /// Copy the button's payload. Does not activate editing: the button is a subview, so
+    /// the click never reaches `mouseDown`.
+    @objc private func copyCode(_ sender: NSButton) {
+        guard let button = sender as? CodeCopyButton else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(button.payload, forType: .string)
+        ToastWindow.show(message: "Copied")
+    }
 }
 
 /// An icon button with an on/off fill (used for the header's pin toggle): a soft accent wash
@@ -854,8 +963,11 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     var isNavigatorVisible = false { didSet { updateNavigatorButton() } }
 
     private var titleField: NSTextField!
+    private var updatedLabel: NSTextField!
     private var navigatorButton: NSButton!
     private var categoryPopup: NSPopUpButton!
+    /// Fires about once a minute so "just now" does not sit stale while the window stays open.
+    private var updatedRefreshTimer: Timer?
     private var scrollView: NSScrollView!
     /// Exposed for tests, which drive the editor directly rather than synthesizing events.
     private(set) var textView: ModeSwitchingTextView!
@@ -934,6 +1046,13 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleField.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(titleField)
+
+        updatedLabel = NSTextField(labelWithString: "")
+        updatedLabel.font = Theme.body(11)
+        updatedLabel.textColor = Theme.textSecondary
+        updatedLabel.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(updatedLabel)
+        refreshUpdatedLabel()
 
         // Category dropdown sits inline to the right of the title (fix #2).
         categoryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -1018,8 +1137,11 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             toggleButton.centerYAnchor.constraint(equalTo: titleField.centerYAnchor),
             toggleButton.leadingAnchor.constraint(equalTo: pinButton.trailingAnchor, constant: 8),
 
-            scrollView.topAnchor.constraint(equalTo: categoryPopup.bottomAnchor, constant: 10),
-            scrollView.topAnchor.constraint(greaterThanOrEqualTo: titleField.bottomAnchor, constant: 10),
+            updatedLabel.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 4),
+            updatedLabel.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            updatedLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+
+            scrollView.topAnchor.constraint(equalTo: updatedLabel.bottomAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
@@ -1049,9 +1171,13 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
 
         self.view = container
         NotificationCenter.default.addObserver(self, selector: #selector(onEditorFontChanged), name: .editorFontDidChange, object: nil)
+        startUpdatedRefreshTimer()
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        updatedRefreshTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1093,6 +1219,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         let oldKey = note.url.standardizedFileURL
         note = newNote
         titleField.stringValue = newNote.title
+        refreshUpdatedLabel()
         rebuildCategoryMenu()
 
         // No view lifecycle callbacks fire on a swap, so redo what viewDidLoad does. The
@@ -1218,6 +1345,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     private func applyNoteChange(_ newNote: Note, oldKey: URL) {
         note = newNote
         titleField.stringValue = newNote.title
+        refreshUpdatedLabel()
         rebuildCategoryMenu()
         onNoteChanged?(newNote, oldKey)
     }
@@ -1397,6 +1525,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             return
         }
         checklistBody = body
+        refreshNoteSnapshot()
     }
 
     /// Flush a pending checklist edit (debounce or in-progress field) to disk.
@@ -1487,6 +1616,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             scrollView.contentView.scroll(to: origin)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
+        textView.refreshCodeCopyButtons()
     }
 
     // MARK: - Checkboxes
@@ -1511,6 +1641,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             ToastWindow.show(message: "Save failed")
             return false
         }
+        refreshNoteSnapshot()
         renderMarkdown(preservingViewport: true)
         return true
     }
@@ -1529,6 +1660,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         textView.font = font
         textView.textColor = .labelColor
         noteUndoManager.removeAllActions()
+        textView.refreshCodeCopyButtons()
     }
 
     /// Re-apply a changed editor font to whichever mode is active.
@@ -1768,8 +1900,31 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             return false
         }
         isDirty = false
+        refreshNoteSnapshot()
         ToastWindow.show(message: "Saved")
         return true
+    }
+
+    /// Re-read the note from disk so `modifiedAt` matches the file after a save. `note` is a
+    /// snapshot taken at load, and `updateBody` does not refresh it.
+    private func refreshNoteSnapshot() {
+        guard let root = NoteStore.shared.rootURL,
+              let fresh = Note.from(url: note.url, storeRoot: root) else { return }
+        note = fresh
+        refreshUpdatedLabel()
+    }
+
+    /// Paint "Updated …" from the current note's modification date.
+    private func refreshUpdatedLabel() {
+        updatedLabel?.stringValue = "Updated \(RelativeTime.string(from: note.modifiedAt))"
+    }
+
+    /// Keep the relative caption honest while the window stays open.
+    private func startUpdatedRefreshTimer() {
+        updatedRefreshTimer?.invalidate()
+        updatedRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshUpdatedLabel()
+        }
     }
 
     /// Save everything pending, including a title still being typed, before the app quits.

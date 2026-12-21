@@ -54,6 +54,8 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
     /// The note currently shown in the editor, tracked by URL because reloads re-sort the tree.
     private(set) var highlightedURL: URL?
     private var query = ""
+    /// Fires about once a minute so relative last-updated captions do not sit stale.
+    private var updatedRefreshTimer: Timer?
 
     private static let groupRowHeight: CGFloat = 24
     private static let noteRowHeight: CGFloat = 26
@@ -129,9 +131,13 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
     override func viewDidLoad() {
         super.viewDidLoad()
         reload()
+        startUpdatedRefreshTimer()
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        updatedRefreshTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
 
     /// Rows currently in the outline (groups plus their expanded notes). Read by tests.
     var rowCount: Int { outlineView.numberOfRows }
@@ -141,6 +147,58 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
 
     /// Titles of groups that carry the archived flag. Read by tests.
     var archivedGroupNames: [String] { groups.compactMap { $0.isArchived ? $0.category : nil } }
+
+    /// Relative last-updated text on the note row whose title matches. Read by tests.
+    /// Falls back to building the same row `viewFor` would return when the outline has
+    /// not realized its cell views yet.
+    func updatedText(forNoteTitled title: String) -> String? {
+        for group in groups {
+            for child in group.children where child.note?.title == title {
+                guard let note = child.note else { continue }
+                let row = outlineView.row(forItem: child)
+                if row >= 0,
+                   let view = outlineView.view(atColumn: 0, row: row, makeIfNecessary: true),
+                   let text = Self.updatedLabel(in: view)?.stringValue {
+                    return text
+                }
+                return Self.updatedLabel(in: noteRow(for: note))?.stringValue
+            }
+        }
+        return nil
+    }
+
+    /// Find the last-updated caption inside a navigator note row.
+    private static func updatedLabel(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.identifier?.rawValue == "updated" { return field }
+        var children = view.subviews
+        if let stack = view as? NSStackView {
+            for arranged in stack.arrangedSubviews where !children.contains(arranged) {
+                children.append(arranged)
+            }
+        }
+        for child in children {
+            if let found = updatedLabel(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// Keep relative captions honest while the panel stays open.
+    private func startUpdatedRefreshTimer() {
+        updatedRefreshTimer?.invalidate()
+        updatedRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshUpdatedLabels()
+        }
+    }
+
+    /// Recompute last-updated captions on the currently visible note rows.
+    private func refreshUpdatedLabels() {
+        for row in 0..<outlineView.numberOfRows {
+            guard let node = outlineView.item(atRow: row) as? NoteNavigatorNode,
+                  let note = node.note,
+                  let view = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) else { continue }
+            Self.updatedLabel(in: view)?.stringValue = RelativeTime.string(from: note.modifiedAt)
+        }
+    }
 
     /// Rebuild from the store, debounced so a burst of saves costs one tree walk.
     @objc private func onNotesChanged() {
@@ -363,14 +421,15 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
         return stack
     }
 
-    /// A note row: just the title (with a working-document badge). The category is already the
-    /// group header above it, so repeating it per-row is redundant here (unlike the popover/main
-    /// window lists, which show notes across every category at once).
+    /// A note row: title (with a working-document badge) and a trailing last-updated time.
+    /// The category is already the group header above it, so repeating it per-row is redundant.
     private func noteRow(for note: Note) -> NSView {
         let title = NSTextField(labelWithString: note.title)
         title.font = Theme.body(13, weight: .medium)
         title.textColor = Theme.textPrimary
         title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let titleRow = NSStackView(views: [title])
         titleRow.orientation = .horizontal
@@ -383,6 +442,15 @@ final class NoteNavigatorViewController: NSViewController, NSOutlineViewDataSour
             icon.setContentHuggingPriority(.required, for: .horizontal)
             titleRow.addArrangedSubview(icon)
         }
+
+        let updated = NSTextField(labelWithString: RelativeTime.string(from: note.modifiedAt))
+        updated.identifier = NSUserInterfaceItemIdentifier("updated")
+        updated.font = Theme.body(10)
+        updated.textColor = Theme.textSecondary
+        updated.lineBreakMode = .byClipping
+        updated.setContentHuggingPriority(.required, for: .horizontal)
+        updated.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleRow.addArrangedSubview(updated)
 
         titleRow.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 3, right: 6)
         return titleRow

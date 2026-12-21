@@ -152,6 +152,8 @@ final class PopoverViewController: NSViewController {
     private var allNotes: [Note] = []
     private var filtered: [Note] = []
     private var reloadWorkItem: DispatchWorkItem?
+    /// Fires about once a minute so relative last-updated captions do not sit stale.
+    private var updatedRefreshTimer: Timer?
 
     /// Order of the list while the search field is empty. Reset from the preference on each
     /// open; the header button flips it for the current showing only.
@@ -261,9 +263,28 @@ final class PopoverViewController: NSViewController {
 
         self.view = container
         NotificationCenter.default.addObserver(self, selector: #selector(onNotesChanged), name: .notesDidChange, object: nil)
+        startUpdatedRefreshTimer()
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        updatedRefreshTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Recompute relative captions so they stay current while the popover is open.
+    private func startUpdatedRefreshTimer() {
+        updatedRefreshTimer?.invalidate()
+        updatedRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshUpdatedLabels()
+        }
+    }
+
+    /// Update each visible row's last-updated caption from its existing note snapshot.
+    private func refreshUpdatedLabels() {
+        for case let row as NoteRowView in stackView.arrangedSubviews {
+            row.refreshUpdatedLabel()
+        }
+    }
 
     @objc private func onNotesChanged() {
         let schedule = { [weak self] in
@@ -309,18 +330,21 @@ final class PopoverViewController: NSViewController {
         let query = (searchField?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         // A search keeps its fuzzy ranking; grouping only applies to the full, unfiltered list.
         guard query.isEmpty, sort == .category else {
-            filtered.forEach(addRow)
+            filtered.forEach { addRow($0, showCategory: true) }
             return
         }
         for group in NoteSorting.grouped(filtered) {
             stackView.addArrangedSubview(groupHeader(group.category))
-            group.notes.forEach(addRow)
+            // The group header already names the category, so repeating it on each row is noise.
+            group.notes.forEach { addRow($0, showCategory: false) }
         }
     }
 
     /// Append one compact note row to the list.
-    private func addRow(_ note: Note) {
-        let row = NoteRowView(note: note, compact: true) { [weak self] in self?.onRequestClose?() }
+    private func addRow(_ note: Note, showCategory: Bool) {
+        let row = NoteRowView(note: note, compact: true, showCategory: showCategory) { [weak self] in
+            self?.onRequestClose?()
+        }
         stackView.addArrangedSubview(row)
     }
 

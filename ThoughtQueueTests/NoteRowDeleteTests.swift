@@ -48,4 +48,20 @@ final class NoteRowDeleteTests: XCTestCase {
         XCTAssertFalse(row.isConfirmingDelete)
         XCTAssertFalse(FileManager.default.fileExists(atPath: note.url.path))
     }
+
+    func testCategoryLabelShowsByDefault() {
+        XCTAssertTrue(row.showsCategory)
+        XCTAssertEqual(row.categoryLabel?.stringValue, note.categoryDisplay)
+    }
+
+    func testCategoryLabelHiddenWhenAsked() {
+        let grouped = NoteRowView(note: note, compact: true, showCategory: false, onAction: {})
+        XCTAssertFalse(grouped.showsCategory)
+        XCTAssertNil(grouped.categoryLabel)
+    }
+
+    func testUpdatedLabelShowsRelativeTime() {
+        XCTAssertEqual(row.updatedLabel.stringValue, RelativeTime.string(from: note.modifiedAt))
+        XCTAssertFalse(row.updatedLabel.stringValue.isEmpty)
+    }
 }

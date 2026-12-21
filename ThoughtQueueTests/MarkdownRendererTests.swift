@@ -321,4 +321,52 @@ final class MarkdownRendererTests: XCTestCase {
         }
         XCTAssertTrue(missing.isEmpty, "runs missing font or color: \(missing)")
     }
+
+    // MARK: - Copy payloads
+
+    func testFencedCopyPayloadOmitsFences() {
+        let lines = ["```swift", "let x = 1", "print(x)", "```"]
+        XCTAssertEqual(MarkdownRenderer.fencedCopyPayload(lines, openingAt: 0, marker: "```"),
+                       "let x = 1\nprint(x)")
+    }
+
+    func testUnclosedFenceCopyPayloadRunsToTheEnd() {
+        let lines = ["```", "keep", "going"]
+        XCTAssertEqual(MarkdownRenderer.fencedCopyPayload(lines, openingAt: 0, marker: "```"),
+                       "keep\ngoing")
+    }
+
+    func testCopyTargetsCarryFencedAndInlineSource() {
+        let rendered = MarkdownRenderer.render("```\nlet x = 1\n```\nrun `make test` now")
+        let targets = MarkdownRenderer.copyTargets(in: rendered)
+        XCTAssertEqual(targets.filter { $0.kind == .fenced }.map(\.payload), ["let x = 1"])
+        XCTAssertEqual(targets.filter { $0.kind == .inline }.map(\.payload), ["make test"])
+    }
+
+    func testRenderedViewOverlaysCopyButtonsForCode() {
+        let textView = ModeSwitchingTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        textView.isEditable = false
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        let rendered = MarkdownRenderer.render("```\nhello\n```\nrun `make test`")
+        textView.textStorage?.setAttributedString(rendered)
+        textView.refreshCodeCopyButtons()
+
+        XCTAssertEqual(Set(textView.codeCopyPayloads), ["hello", "make test"])
+    }
+
+    func testEditModeHidesCopyButtons() {
+        let textView = ModeSwitchingTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        textView.isEditable = false
+        textView.textStorage?.setAttributedString(MarkdownRenderer.render("`code`"))
+        textView.refreshCodeCopyButtons()
+        XCTAssertFalse(textView.codeCopyPayloads.isEmpty)
+
+        textView.isEditable = true
+        textView.string = "`code`"
+        textView.refreshCodeCopyButtons()
+        XCTAssertTrue(textView.codeCopyPayloads.isEmpty)
+    }
 }

@@ -7,6 +7,12 @@ extension NSAttributedString.Key {
     static let tqTaskSourceLine = NSAttributedString.Key("tqTaskSourceLine")
     /// Marks the gutter plus box-glyph run, which is the primary click target.
     static let tqTaskCheckbox = NSAttributedString.Key("tqTaskCheckbox")
+    /// Integer id shared by every paragraph of one fenced code block.
+    static let tqFencedBlockID = NSAttributedString.Key("tqFencedBlockID")
+    /// Inner source of a fenced block (fences omitted), carried on each of its paragraphs.
+    static let tqFencedCode = NSAttributedString.Key("tqFencedCode")
+    /// Source text of an inline code span, backticks omitted.
+    static let tqInlineCode = NSAttributedString.Key("tqInlineCode")
 }
 
 /// Draws the same box `ThemedCheckbox` draws, inline in rendered markdown.
@@ -53,9 +59,10 @@ enum MarkdownRenderer {
         let result = NSMutableAttributedString()
         let lines = markdown.components(separatedBy: "\n")
 
-        // The open fenced code block, if any: its opening marker (``` or ~~~) and the one text
-        // block every paragraph of it shares, so the whole block draws as a single shaded box.
-        var fence: (marker: String, block: NSTextTableBlock)?
+        // The open fenced code block, if any: its opening marker (``` or ~~~), the one text
+        // block every paragraph of it shares, a stable id, and the inner source to copy.
+        var fence: (marker: String, block: NSTextTableBlock, id: Int, inner: String)?
+        var nextFenceID = 0
 
         var index = 0
         while index < lines.count {
@@ -66,17 +73,22 @@ enum MarkdownRenderer {
                 let text = closes ? "" : lines[index]
                 let isLast = index == lines.count - 1
                 result.append(renderCodeLine(text, isFence: closes, block: open.block,
-                                             baseFont: baseFont, newline: !isLast))
+                                             baseFont: baseFont, newline: !isLast,
+                                             blockID: open.id, copyPayload: open.inner))
                 if closes { fence = nil }
                 index += 1
                 continue
             }
             if let marker = openingFenceMarker(lines[index]) {
                 let block = codeBlock()
-                fence = (marker, block)
+                let inner = fencedCopyPayload(lines, openingAt: index, marker: marker)
+                let id = nextFenceID
+                nextFenceID += 1
+                fence = (marker, block, id, inner)
                 let isLast = index == lines.count - 1
                 result.append(renderCodeLine("", isFence: true, block: block,
-                                             baseFont: baseFont, newline: !isLast))
+                                             baseFont: baseFont, newline: !isLast,
+                                             blockID: id, copyPayload: inner))
                 index += 1
                 continue
             }
@@ -212,7 +224,8 @@ enum MarkdownRenderer {
                                      startingColumn: 0, columnSpan: 1)
         block.backgroundColor = Theme.codeBackground
         block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
+        // Extra trailing room so the copy button in the top-right does not cover the code.
+        block.setWidth(24, type: .absoluteValueType, for: .padding, edge: .maxX)
         block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .minY)
         block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .maxY)
         block.setWidth(4, type: .absoluteValueType, for: .margin, edge: .minY)
@@ -224,7 +237,8 @@ enum MarkdownRenderer {
     /// lines render empty in a tiny font: they hide the backticks but still occupy a paragraph.
     /// The trailing newline belongs to the paragraph, so it carries the same block style.
     private static func renderCodeLine(_ text: String, isFence: Bool, block: NSTextTableBlock,
-                                       baseFont: NSFont, newline: Bool) -> NSAttributedString {
+                                       baseFont: NSFont, newline: Bool,
+                                       blockID: Int, copyPayload: String) -> NSAttributedString {
         let font = isFence
             ? NSFont.monospacedSystemFont(ofSize: max(baseFont.pointSize * 0.35, 3), weight: .regular)
             : NSFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular)
@@ -234,8 +248,58 @@ enum MarkdownRenderer {
             .font: font,
             .foregroundColor: Theme.codeText,
             .paragraphStyle: paragraph,
+            .tqFencedBlockID: blockID,
+            .tqFencedCode: copyPayload,
         ])
         return run
+    }
+
+    /// Inner source of the fenced block that opens at `start`, fences omitted. An unclosed
+    /// fence runs to the end of the document, matching how the renderer treats it.
+    static func fencedCopyPayload(_ lines: [String], openingAt start: Int, marker: String) -> String {
+        var inner: [String] = []
+        var i = start + 1
+        while i < lines.count {
+            if isClosingFence(lines[i], marker: marker) { break }
+            inner.append(lines[i])
+            i += 1
+        }
+        return inner.joined(separator: "\n")
+    }
+
+    /// One copyable code region in a rendered note: a whole fenced block, or one inline span.
+    struct CodeCopyTarget: Equatable {
+        enum Kind: Equatable { case fenced, inline }
+        let kind: Kind
+        let range: NSRange
+        let payload: String
+    }
+
+    /// Copy targets stamped on `rendered`, fenced blocks first (in document order), then
+    /// inline spans. Pure so tests can check payloads without a text view.
+    static func copyTargets(in rendered: NSAttributedString) -> [CodeCopyTarget] {
+        let full = NSRange(location: 0, length: rendered.length)
+        var fenced: [Int: (range: NSRange, payload: String)] = [:]
+        rendered.enumerateAttribute(.tqFencedBlockID, in: full) { value, range, _ in
+            guard let id = value as? Int else { return }
+            let payload = rendered.attribute(.tqFencedCode, at: range.location, effectiveRange: nil) as? String ?? ""
+            if let existing = fenced[id] {
+                let start = min(existing.range.location, range.location)
+                let end = max(NSMaxRange(existing.range), NSMaxRange(range))
+                fenced[id] = (NSRange(location: start, length: end - start), existing.payload)
+            } else {
+                fenced[id] = (range, payload)
+            }
+        }
+        var targets = fenced.keys.sorted().compactMap { id -> CodeCopyTarget? in
+            guard let item = fenced[id] else { return nil }
+            return CodeCopyTarget(kind: .fenced, range: item.range, payload: item.payload)
+        }
+        rendered.enumerateAttribute(.tqInlineCode, in: full) { value, range, _ in
+            guard let payload = value as? String else { return }
+            targets.append(CodeCopyTarget(kind: .inline, range: range, payload: payload))
+        }
+        return targets
     }
 
     // MARK: - Font helpers
@@ -284,10 +348,12 @@ enum MarkdownRenderer {
             m.enumerateAttribute(.inlinePresentationIntent, in: full) { value, range, _ in
                 guard let raw = (value as? NSNumber)?.uintValue,
                       InlinePresentationIntent(rawValue: raw).contains(.code) else { return }
+                let payload = (m.string as NSString).substring(with: range)
                 m.addAttributes([
                     .font: codeFont,
                     .foregroundColor: Theme.codeText,
                     .backgroundColor: Theme.codeBackground,
+                    .tqInlineCode: payload,
                 ], range: range)
             }
             return m
