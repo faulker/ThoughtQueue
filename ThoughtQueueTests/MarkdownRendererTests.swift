@@ -356,6 +356,38 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(Set(textView.codeCopyPayloads), ["hello", "make test"])
     }
 
+    /// Swapping the buttons on every layout pass dirties the window's constraints each time, which
+    /// loops until AppKit throws. An unchanged note must keep the very same button views.
+    func testLayoutReusesCopyButtonsWhenNothingChanged() {
+        let textView = ModeSwitchingTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        textView.isEditable = false
+        textView.textStorage?.setAttributedString(MarkdownRenderer.render("```\nhello\n```\nrun `make test`"))
+        textView.refreshCodeCopyButtons()
+        let before = textView.subviews.filter { $0 is CodeCopyButton }.map(ObjectIdentifier.init)
+        XCTAssertEqual(before.count, 2)
+
+        textView.layout()
+        textView.setFrameSize(NSSize(width: 200, height: 300))
+
+        let after = textView.subviews.filter { $0 is CodeCopyButton }.map(ObjectIdentifier.init)
+        XCTAssertEqual(before, after)
+    }
+
+    /// New text must still replace the buttons, payloads included.
+    func testCopyButtonsFollowChangedCode() {
+        let textView = ModeSwitchingTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        textView.isEditable = false
+        textView.textStorage?.setAttributedString(MarkdownRenderer.render("`one` and `two`"))
+        textView.refreshCodeCopyButtons()
+        textView.textStorage?.setAttributedString(MarkdownRenderer.render("`three`"))
+        textView.refreshCodeCopyButtons()
+
+        XCTAssertEqual(textView.codeCopyPayloads, ["three"])
+        XCTAssertEqual(textView.subviews.filter { $0 is CodeCopyButton }.count, 1)
+    }
+
     func testEditModeHidesCopyButtons() {
         let textView = ModeSwitchingTextView(usingTextLayoutManager: false)
         textView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)

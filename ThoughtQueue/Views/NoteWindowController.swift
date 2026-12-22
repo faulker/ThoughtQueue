@@ -367,11 +367,13 @@ extension NSWindow {
 /// Overlay copy control for a rendered code block or inline span. Holds the source text
 /// so a click can put it on the pasteboard without reading the rendered glyphs.
 final class CodeCopyButton: NSButton {
+    static let size = NSSize(width: 18, height: 18)
+
     let payload: String
 
     init(payload: String) {
         self.payload = payload
-        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
         image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
@@ -854,32 +856,44 @@ final class ModeSwitchingTextView: NSTextView {
 
     /// Place a copy button on each rendered fenced block and inline span. No-ops in edit
     /// mode, where the raw markdown is showing and there is nothing rendered to copy from.
+    ///
+    /// Runs on every layout pass, so it must settle: adding or removing a subview marks the
+    /// window as needing another pass, and doing that each time loops until AppKit throws.
+    /// Buttons are therefore only replaced when the code itself changed, else just moved.
     func refreshCodeCopyButtons() {
         guard !isRefreshingCopyButtons else { return }
         isRefreshingCopyButtons = true
         defer { isRefreshingCopyButtons = false }
 
-        codeCopyButtons.forEach { $0.removeFromSuperview() }
-        codeCopyButtons.removeAll()
+        let placements = codeCopyPlacements()
+        if placements.map(\.payload) != codeCopyPayloads {
+            codeCopyButtons.forEach { $0.removeFromSuperview() }
+            codeCopyButtons = placements.map { placement in
+                let button = CodeCopyButton(payload: placement.payload)
+                button.target = self
+                button.action = #selector(copyCode(_:))
+                addSubview(button)
+                return button
+            }
+        }
+        for (button, placement) in zip(codeCopyButtons, placements) where button.frame != placement.frame {
+            button.frame = placement.frame
+        }
+    }
+
+    /// The payload and frame of every copy button the current text calls for, empty in edit mode.
+    private func codeCopyPlacements() -> [(payload: String, frame: NSRect)] {
         guard !isEditable,
               let layoutManager,
               let textContainer,
-              let textStorage, textStorage.length > 0 else { return }
+              let textStorage, textStorage.length > 0 else { return [] }
 
         layoutManager.ensureLayout(for: textContainer)
-        let origin = textContainerOrigin
-        let targets = MarkdownRenderer.copyTargets(in: textStorage)
-        for target in targets {
-            let button = CodeCopyButton(payload: target.payload)
-            button.target = self
-            button.action = #selector(copyCode(_:))
-            guard let frame = copyButtonFrame(for: target, buttonSize: button.frame.size,
-                                              layoutManager: layoutManager,
-                                              textContainer: textContainer,
-                                              origin: origin) else { continue }
-            button.frame = frame
-            addSubview(button)
-            codeCopyButtons.append(button)
+        return MarkdownRenderer.copyTargets(in: textStorage).compactMap { target in
+            copyButtonFrame(for: target, buttonSize: CodeCopyButton.size,
+                            layoutManager: layoutManager,
+                            textContainer: textContainer,
+                            origin: textContainerOrigin).map { (target.payload, $0) }
         }
     }
 

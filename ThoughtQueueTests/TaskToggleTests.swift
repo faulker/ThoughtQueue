@@ -32,6 +32,26 @@ final class TaskToggleTests: XCTestCase {
         return (vc, note)
     }
 
+    // MARK: - Layout
+
+    /// Opening a note with a wrapping inline code span used to crash: the copy buttons kept
+    /// invalidating the window's layout. Drives real display cycles, where AppKit throws.
+    func testNoteWithInlineCodeSurvivesWindowLayout() throws {
+        let filler = String(repeating: "some words that wrap ", count: 12)
+        let (vc, _) = try makeEditor(body: "- \(filler)`hullr compose up --build --force-recreate --no-deps -d app` \(filler)\n- \n- \(filler)\n\n")
+        let window = NSWindow(contentViewController: vc)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 480, height: 360))
+        window.orderFront(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        window.setContentSize(NSSize(width: 620, height: 300))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        XCTAssertEqual(vc.textView.codeCopyPayloads,
+                       ["hullr compose up --build --force-recreate --no-deps -d app"])
+    }
+
     // MARK: - Toggling
 
     func testTogglingASourceLineWritesTheFile() throws {
