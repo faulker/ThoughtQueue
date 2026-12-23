@@ -949,6 +949,31 @@ final class ToggleIconButton: NSButton {
     }
 }
 
+/// Hairline-topped strip along the bottom of the note window. Draws its own divider so the
+/// line tracks appearance and theme changes the same way `ThemedSurfaceView` does.
+final class NoteStatusBarView: NSView {
+    private let hairline = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        identifier = NSUserInterfaceItemIdentifier("statusBar")
+        layer?.addSublayer(hairline)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = Theme.surface.cgColor
+        hairline.backgroundColor = Theme.divider.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        hairline.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
+    }
+}
+
 /// The view controller inside a `NoteWindowController`: an editable title field and a
 /// category dropdown inline in the header, above a text area that either renders markdown
 /// (view) or exposes the raw markdown for editing (edit). Title/category changes rename/move
@@ -977,12 +1002,21 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     var isNavigatorVisible = false { didSet { updateNavigatorButton() } }
 
     private var titleField: NSTextField!
-    private var updatedLabel: NSTextField!
     private var navigatorButton: NSButton!
     private var categoryPopup: NSPopUpButton!
+    /// Bottom status bar: kind and progress on the left, counts and last-updated on the right.
+    private var statusBar: NoteStatusBarView!
+    private var statusLeftLabel: NSTextField!
+    private var statusRightLabel: NSTextField!
+    private var statusBarHeight: NSLayoutConstraint!
     /// Fires about once a minute so "just now" does not sit stale while the window stays open.
     private var updatedRefreshTimer: Timer?
     private var scrollView: NSScrollView!
+
+    /// Left caption of the status bar. Read by tests.
+    var statusLeftText: String { statusLeftLabel?.stringValue ?? "" }
+    /// Right caption of the status bar, ending with the last-updated time. Read by tests.
+    var statusRightText: String { statusRightLabel?.stringValue ?? "" }
     /// Exposed for tests, which drive the editor directly rather than synthesizing events.
     private(set) var textView: ModeSwitchingTextView!
     private var toggleButton: NSButton!
@@ -1061,13 +1095,6 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         titleField.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(titleField)
 
-        updatedLabel = NSTextField(labelWithString: "")
-        updatedLabel.font = Theme.body(11)
-        updatedLabel.textColor = Theme.textSecondary
-        updatedLabel.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(updatedLabel)
-        refreshUpdatedLabel()
-
         // Category dropdown sits inline to the right of the title (fix #2).
         categoryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         categoryPopup.target = self
@@ -1135,6 +1162,28 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         scrollView.documentView = textView
         container.addSubview(scrollView)
 
+        statusBar = NoteStatusBarView()
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(statusBar)
+
+        statusLeftLabel = NSTextField(labelWithString: "")
+        statusLeftLabel.font = Theme.body(11)
+        statusLeftLabel.textColor = Theme.textSecondary
+        statusLeftLabel.lineBreakMode = .byTruncatingTail
+        statusLeftLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLeftLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.addSubview(statusLeftLabel)
+
+        statusRightLabel = NSTextField(labelWithString: "")
+        statusRightLabel.font = Theme.body(11)
+        statusRightLabel.textColor = Theme.textSecondary
+        statusRightLabel.alignment = .right
+        statusRightLabel.lineBreakMode = .byClipping
+        statusRightLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusRightLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusRightLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.addSubview(statusRightLabel)
+
         NSLayoutConstraint.activate([
             navigatorButton.centerYAnchor.constraint(equalTo: titleField.centerYAnchor),
             navigatorButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
@@ -1151,15 +1200,24 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             toggleButton.centerYAnchor.constraint(equalTo: titleField.centerYAnchor),
             toggleButton.leadingAnchor.constraint(equalTo: pinButton.trailingAnchor, constant: 8),
 
-            updatedLabel.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 4),
-            updatedLabel.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
-            updatedLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
-
-            scrollView.topAnchor.constraint(equalTo: updatedLabel.bottomAnchor, constant: 8),
+            scrollView.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 10),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+
+            statusBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            statusLeftLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 16),
+            statusLeftLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
+            statusLeftLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusRightLabel.leadingAnchor, constant: -12),
+
+            statusRightLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -16),
+            statusRightLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
         ])
+        statusBarHeight = statusBar.heightAnchor.constraint(equalToConstant: Theme.metric(28))
+        statusBarHeight.isActive = true
 
         toggleTrailing = toggleButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16)
         pinTrailing = pinButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16)
@@ -1185,6 +1243,8 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
 
         self.view = container
         NotificationCenter.default.addObserver(self, selector: #selector(onEditorFontChanged), name: .editorFontDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onUIFontChanged), name: .uiFontDidChange, object: nil)
+        refreshStatusBar()
         startUpdatedRefreshTimer()
     }
 
@@ -1233,7 +1293,6 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         let oldKey = note.url.standardizedFileURL
         note = newNote
         titleField.stringValue = newNote.title
-        refreshUpdatedLabel()
         rebuildCategoryMenu()
 
         // No view lifecycle callbacks fire on a swap, so redo what viewDidLoad does. The
@@ -1359,7 +1418,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     private func applyNoteChange(_ newNote: Note, oldKey: URL) {
         note = newNote
         titleField.stringValue = newNote.title
-        refreshUpdatedLabel()
+        refreshStatusBar()
         rebuildCategoryMenu()
         onNoteChanged?(newNote, oldKey)
     }
@@ -1504,6 +1563,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             editRaw()
         }
         updateToggle()
+        refreshStatusBar()
     }
 
     // MARK: - Checklist persistence
@@ -1512,6 +1572,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
     /// immediately (cheap and rare); text edits debounce so a long typing session is not a
     /// write per keystroke.
     private func commitChecklist(_ body: String, reason: ChecklistViewController.CommitReason) {
+        refreshStatusBar()
         switch reason {
         case .checkbox, .structure, .textCommitted:
             textCommitWork?.cancel()
@@ -1532,14 +1593,17 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         guard onDisk == checklistBody else {
             checklistBody = onDisk
             checklist.reload(from: onDisk)
+            refreshStatusBar()
             return
         }
         guard NoteStore.shared.updateBody(of: note, body: body) else {
             ToastWindow.show(message: "Save failed")
+            refreshStatusBar()
             return
         }
         checklistBody = body
         refreshNoteSnapshot()
+        refreshStatusBar()
     }
 
     /// Flush a pending checklist edit (debounce or in-progress field) to disk.
@@ -1569,6 +1633,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         }
         checklistBody = onDisk
         checklist.reload(from: onDisk)
+        refreshStatusBar()
     }
 
     /// Convert this note between a checkbox list and a markdown document, and record the
@@ -1631,6 +1696,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
         textView.refreshCodeCopyButtons()
+        refreshStatusBar()
     }
 
     // MARK: - Checkboxes
@@ -1675,6 +1741,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         textView.textColor = .labelColor
         noteUndoManager.removeAllActions()
         textView.refreshCodeCopyButtons()
+        refreshStatusBar()
     }
 
     /// Re-apply a changed editor font to whichever mode is active.
@@ -1695,6 +1762,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
 
     func textDidChange(_ notification: Notification) {
         if isEditing { isDirty = true }
+        refreshStatusBar()
     }
 
     // MARK: - Typing task lines
@@ -1766,9 +1834,10 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         return storage.attributes(at: charIndex, effectiveRange: nil)[.tqTaskSourceLine] as? Int
     }
 
-    /// The body the source line indices refer to: the live text when editing, else what was rendered.
+    /// The body the source line indices refer to: the live checklist or raw text, else what was rendered.
     private func currentBody() -> String {
-        isEditing ? textView.string : (renderedBody ?? NoteStore.shared.body(of: note))
+        if contentMode == .checklist { return TaskList.body(from: checklist.rows) }
+        return isEditing ? textView.string : (renderedBody ?? NoteStore.shared.body(of: note))
     }
 
     /// Move the list containing source line `line` into a new checklist note in the same
@@ -1915,6 +1984,7 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         }
         isDirty = false
         refreshNoteSnapshot()
+        refreshStatusBar()
         ToastWindow.show(message: "Saved")
         return true
     }
@@ -1925,20 +1995,51 @@ final class NoteEditorViewController: NSViewController, NSTextViewDelegate, NSTe
         guard let root = NoteStore.shared.rootURL,
               let fresh = Note.from(url: note.url, storeRoot: root) else { return }
         note = fresh
-        refreshUpdatedLabel()
+        refreshStatusBar()
     }
 
-    /// Paint "Updated …" from the current note's modification date.
-    private func refreshUpdatedLabel() {
-        updatedLabel?.stringValue = "Updated \(RelativeTime.string(from: note.modifiedAt))"
+    /// Paint the status bar from the live body, document type, and last-saved time.
+    private func refreshStatusBar() {
+        let isChecklist = contentMode == .checklist
+        let counts: NoteStats.Counts
+        let progress: (done: Int, total: Int)?
+        if isChecklist {
+            counts = NoteStats.counts(ofChecklistRows: checklist.rows)
+            progress = NoteStats.checklistProgress(in: checklist.rows)
+        } else {
+            counts = NoteStats.counts(in: currentBody())
+            progress = nil
+        }
+        statusLeftLabel?.stringValue = NoteStats.leftCaption(
+            isChecklist: isChecklist, counts: counts, progress: progress, unsaved: hasUnsavedChanges)
+        statusRightLabel?.stringValue = NoteStats.rightCaption(
+            counts: counts, updated: RelativeTime.string(from: note.modifiedAt))
+    }
+
+    /// True when the live body has not been written yet: a dirty markdown buffer, or a
+    /// checklist whose rows have drifted from the last successful write (including the
+    /// debounce window while an item is being typed).
+    private var hasUnsavedChanges: Bool {
+        if contentMode == .checklist {
+            return TaskList.body(from: checklist.rows) != checklistBody
+        }
+        return isDirty
     }
 
     /// Keep the relative caption honest while the window stays open.
     private func startUpdatedRefreshTimer() {
         updatedRefreshTimer?.invalidate()
         updatedRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.refreshUpdatedLabel()
+            self?.refreshStatusBar()
         }
+    }
+
+    /// Re-apply interface font and status-bar height after Preferences changes them.
+    @objc private func onUIFontChanged() {
+        statusLeftLabel?.font = Theme.body(11)
+        statusRightLabel?.font = Theme.body(11)
+        statusBarHeight?.constant = Theme.metric(28)
+        refreshStatusBar()
     }
 
     /// Save everything pending, including a title still being typed, before the app quits.
